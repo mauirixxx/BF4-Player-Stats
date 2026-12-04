@@ -31,3 +31,5 @@ Unexpected schema, active writers, missing backup, insufficient capacity, mismat
 
 ## Change log
 2026-12-04: Preflight verified live revision, counts and foreign keys. Existing publisher patch remains uncommitted. No production maintenance or destructive cleanup started.
+
+2026-12-04: Implemented unchanged-content reuse and post-commit cleanup in builder, and removed published rollback retention. Existing --keep applies only to abandoned validated generations. Unchanged verification updates completed_at and pointer published_at, not payload source timestamps or input_max_fetched_at. Nine targeted unit tests passed (four authorization, five content comparison); database transaction/fencing, empty scopes, deletion failure and deployment still require integration validation. No production changes.

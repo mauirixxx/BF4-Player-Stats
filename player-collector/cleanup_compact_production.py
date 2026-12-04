@@ -1,7 +1,6 @@
 """Conservative production compact retention. Dry-run by default.
 
-Never delete a published pointer, a generation with legacy rows, or one of
-the newest two compact generations per scope. Validated generations require 24h grace, an existing published pointer, and no active job lease. Bounded batches limit WAL.
+Never delete a published pointer, a generation with legacy rows, or a legacy pointer. No published rollback copies are retained. Validated generations require 24h grace, an existing published pointer, and no active job lease. Bounded batches limit WAL.
 """
 import argparse
 import os
@@ -14,10 +13,10 @@ QUERY=text("""WITH ordered AS (
  ORDER BY g.created_at DESC,g.generation_id DESC) AS recency,
  count(*) FILTER (WHERE g.status='published') OVER (PARTITION BY g.kind,g.item_id,g.platform,g.metric ORDER BY g.created_at DESC,g.generation_id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS published_recency
  FROM equipment_rank_generations g
- WHERE g.snapshot_format=2 AND g.status IN ('published','validated')
+ WHERE g.snapshot_format IN (1,2) AND g.status IN ('published','validated')
 )
 SELECT o.generation_id FROM ordered o
-WHERE (o.status='published' AND o.published_recency>:keep OR o.status='validated' AND o.recency>:keep)
+WHERE (o.status='published' OR o.status='validated' AND o.recency>:keep)
  AND (o.status='published' OR (o.status='validated'
       AND o.completed_at < now() - interval '24 hours'
       AND EXISTS (SELECT 1 FROM equipment_rank_compact_published p
@@ -34,12 +33,12 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--execute',action='store_true')
     p.add_argument('--production-ack',action='store_true')
-    p.add_argument('--keep',type=int,default=2)
+    p.add_argument('--keep',type=int,default=1)
     p.add_argument('--limit',type=int,default=1)
     p.add_argument('--statement-timeout-ms',type=int,default=15000)
     p.add_argument('--lock-timeout-ms',type=int,default=1000)
     a=p.parse_args()
-    if a.keep<2 or not 1<=a.limit<=20: p.error('unsafe retention bounds')
+    if a.keep<1 or not 1<=a.limit<=20: p.error('unsafe retention bounds')
     if not 1000<=a.statement_timeout_ms<=30000 or not 100<=a.lock_timeout_ms<=3000:
         p.error('unsafe timeout bounds')
     url=os.environ['BF4PS_DATABASE_URL']

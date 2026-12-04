@@ -11,13 +11,21 @@ from itertools import islice
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
-from bf4ps.compact_rank_codec import BLOCK_SIZE, encode_block
+from bf4ps.compact_rank_codec import BLOCK_SIZE, encode_block, decode_block
 from bf4ps.compact_exclusions import exclusion_fingerprint
 
 
 def chunks(iterator, size):
     while batch := list(islice(iterator, size)):
         yield batch
+
+
+def same_content(old, new):
+    """Compare ordered visible fields, deliberately ignoring source timestamps."""
+    try:
+        return [r[:5] for r in decode_block(bytes(old))] == [r[:5] for r in decode_block(bytes(new))]
+    except (ValueError, TypeError):
+        return False
 
 
 def main():
@@ -142,12 +150,21 @@ def main():
         if scope_version is None:
             raise RuntimeError('scope version missing')
         fingerprint = exclusion_fingerprint(conn) if args.snapshot_format == 2 else None
-        generation = conn.execute(text('''INSERT INTO equipment_rank_generations
-          (kind,item_id,platform,metric,snapshot_format,exclusion_fingerprint)
-          VALUES (:kind,:item,:platform,:metric,:format,:fingerprint) RETURNING generation_id'''),
-          {**params,'format':args.snapshot_format,'fingerprint':fingerprint}).scalar_one() if revision in ('0023_compact_exclusion_guard', '0024_profile_lookup_idx', '0025_compact_lookup_fk_idx', '0026_general_rank_snapshots', '0027_soldier_ban_status') else conn.execute(text('''INSERT INTO equipment_rank_generations
-          (kind,item_id,platform,metric,snapshot_format)
-          VALUES (:kind,:item,:platform,:metric,1) RETURNING generation_id'''),params).scalar_one()
+        candidate = None
+        if args.publish and args.snapshot_format == 2:
+            candidate = conn.execute(text("""SELECT g.generation_id,g.row_count
+              FROM equipment_rank_compact_published p
+              JOIN equipment_rank_generations g USING(generation_id)
+              WHERE p.kind=:kind AND p.item_id=:item AND p.platform=:platform AND p.metric=:metric
+                AND g.status='published' AND g.snapshot_format=2
+                AND g.exclusion_fingerprint=:fingerprint
+                AND (g.kind,g.item_id,g.platform,g.metric)=(p.kind,p.item_id,p.platform,p.metric)"""),
+                {**params,'fingerprint':fingerprint}).first()
+        unchanged = candidate is not None
+        old_blocks = iter(conn.execute(text("""SELECT block_id,first_position,last_position,payload
+          FROM equipment_rank_compact_blocks WHERE generation_id=:g ORDER BY block_id"""),
+          {'g':candidate.generation_id})) if unchanged else iter(())
+        pending = []
         source = f'SELECT m.soldier_id,m.{args.metric} AS score,m.kills,m.kpm,m.accuracy,m.source_fetched_at FROM ({source}) m'
         ranked = text(f'''SELECT soldier_id,kills,kpm,accuracy,source_fetched_at,
           rank() OVER (ORDER BY score DESC NULLS LAST) AS rank,
@@ -163,33 +180,52 @@ def main():
             first = count + 1
             payload = encode_block([(int(r.soldier_id), int(r.rank), r.kills,
                                      r.kpm, r.accuracy, r.source_fetched_at) for r in batch])
-            conn.execute(text('''INSERT INTO equipment_rank_compact_blocks
-              (generation_id,block_id,first_position,last_position,payload)
-              VALUES (:g,:b,:first,:last,:payload)'''),
-              {'g':generation,'b':block_id,'first':first,'last':first+len(batch)-1,'payload':payload})
-            if args.snapshot_format == 1:
-                conn.execute(text('''INSERT INTO equipment_rank_compact_lookup
-              (generation_id,soldier_id,block_id,block_offset)
-              VALUES (:g,:soldier,:block,:offset)'''),
-              [{'g':generation,'soldier':int(r.soldier_id),'block':block_id,'offset':offset}
-                   for offset,r in enumerate(batch)])
+            if unchanged:
+                old = next(old_blocks, None)
+                unchanged = (old is not None and old.block_id == block_id
+                    and old.first_position == first and old.last_position == first+len(batch)-1
+                    and same_content(old.payload, payload))
+            pending.append((block_id, first, len(batch), payload,
+                            [int(r.soldier_id) for r in batch] if args.snapshot_format == 1 else []))
             for r in batch:
                 if r.source_fetched_at is not None and (latest is None or r.source_fetched_at > latest):
                     latest = r.source_fetched_at
             count += len(batch)
-        # Legacy eligibility and family consolidation define the population.
-        # equipment_population is a separately maintained metric-table count;
-        # rejecting a correct legacy cohort against it would be incorrect.
-        conn.execute(text('''UPDATE equipment_rank_generations SET status='validated',
-          row_count=:count,input_scope_version=:version,completed_at=now(),
-          input_max_fetched_at=:latest WHERE generation_id=:g'''),
-          {'count':count,'version':scope_version,'latest':latest,'g':generation})
+        unchanged = unchanged and candidate.row_count == count and next(old_blocks, None) is None
+        if unchanged:
+            generation = candidate.generation_id
+        else:
+            generation = conn.execute(text('''INSERT INTO equipment_rank_generations
+              (kind,item_id,platform,metric,snapshot_format,exclusion_fingerprint)
+              VALUES (:kind,:item,:platform,:metric,:format,:fingerprint) RETURNING generation_id'''),
+              {**params,'format':args.snapshot_format,'fingerprint':fingerprint}).scalar_one() if revision in ('0023_compact_exclusion_guard', '0024_profile_lookup_idx', '0025_compact_lookup_fk_idx', '0026_general_rank_snapshots', '0027_soldier_ban_status') else conn.execute(text('''INSERT INTO equipment_rank_generations
+              (kind,item_id,platform,metric,snapshot_format)
+              VALUES (:kind,:item,:platform,:metric,1) RETURNING generation_id'''),params).scalar_one()
+            for block_id, first, length, payload, soldiers in pending:
+                conn.execute(text("""INSERT INTO equipment_rank_compact_blocks
+                  (generation_id,block_id,first_position,last_position,payload)
+                  VALUES (:g,:b,:first,:last,:payload)"""),
+                  {'g':generation,'b':block_id,'first':first,'last':first+length-1,'payload':payload})
+                if soldiers:
+                    conn.execute(text("""INSERT INTO equipment_rank_compact_lookup
+                      (generation_id,soldier_id,block_id,block_offset)
+                      VALUES (:g,:soldier,:block,:offset)"""),
+                      [{'g':generation,'soldier':soldier,'block':block_id,'offset':offset}
+                       for offset,soldier in enumerate(soldiers)])
+            # Legacy eligibility and family consolidation define the population.
+            # equipment_population is a separately maintained metric-table count;
+            # rejecting a correct legacy cohort against it would be incorrect.
+            conn.execute(text('''UPDATE equipment_rank_generations SET status='validated',
+              row_count=:count,input_scope_version=:version,completed_at=now(),
+              input_max_fetched_at=:latest WHERE generation_id=:g'''),
+              {'count':count,'version':scope_version,'latest':latest,'g':generation})
         if not args.publish:
             conn.rollback()
             print(f'DRY RUN: {count} rows, {time.monotonic()-started:.2f}s, rolled back')
             return
         conn.commit()
-    # Scratch only: independent pointer, atomic visibility after all blocks exist.
+    # Atomic pointer switch after all blocks exist.
+    previous = None
     with engine.begin() as conn:
         conn.execute(text("SET LOCAL lock_timeout='3s'"))
         current = conn.execute(text('''SELECT version FROM equipment_rank_scope_versions
@@ -209,13 +245,40 @@ def main():
               {**params,'worker':args.rank_worker_id,'token':args.rank_claim_token,'epoch':args.rank_claim_epoch}).first()
             if job is None:
                 raise RuntimeError('stale or expired distributed claim: refusing publication')
+        previous = conn.execute(text('''SELECT generation_id
+          FROM equipment_rank_compact_published
+          WHERE kind=:kind AND item_id=:item AND platform=:platform AND metric=:metric
+          FOR UPDATE'''), params).scalar_one_or_none()
+        if unchanged:
+            if previous != generation:
+                raise RuntimeError('pointer changed during verification')
+            conn.execute(text("""UPDATE equipment_rank_generations
+              SET completed_at=now(),input_scope_version=:version WHERE generation_id=:g"""),
+              {'g':generation,'version':scope_version})
         conn.execute(text('''INSERT INTO equipment_rank_compact_published
           (kind,item_id,platform,metric,generation_id) VALUES
           (:kind,:item,:platform,:metric,:g)
           ON CONFLICT (kind,item_id,platform,metric) DO UPDATE
           SET generation_id=EXCLUDED.generation_id,published_at=now()'''),{**params,'g':generation})
         conn.execute(text("UPDATE equipment_rank_generations SET status='published' WHERE generation_id=:g"),{'g':generation})
-    print(f'PUBLISHED {db}: generation {generation}, {count} rows, {time.monotonic()-started:.2f}s')
+    # The pointer transaction has committed. Never roll back a successful
+    # publication because cleanup failed; independent retention retries it.
+    if previous is not None and previous != generation:
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout='3s'"))
+                conn.execute(text("SET LOCAL statement_timeout='30s'"))
+                deleted = conn.execute(text('''DELETE FROM equipment_rank_generations g
+                  WHERE g.generation_id=:old AND g.status='published'
+                    AND g.snapshot_format IN (1,2)
+                    AND NOT EXISTS (SELECT 1 FROM equipment_rank_compact_published p WHERE p.generation_id=g.generation_id)
+                    AND NOT EXISTS (SELECT 1 FROM equipment_rank_published p WHERE p.generation_id=g.generation_id)
+                    AND NOT EXISTS (SELECT 1 FROM equipment_rank_rows r WHERE r.generation_id=g.generation_id)'''),
+                    {'old':previous}).rowcount
+            print(f'SUPERSEDED CLEANUP generation={previous} deleted={deleted}', flush=True)
+        except Exception as exc:
+            print(f'SUPERSEDED CLEANUP deferred generation={previous}: {type(exc).__name__}', flush=True)
+    print(f'{"UNCHANGED" if unchanged else "PUBLISHED"} {db}: generation {generation}, {count} rows, {time.monotonic()-started:.2f}s')
 
 
 if __name__ == '__main__':
