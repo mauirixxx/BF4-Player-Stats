@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 SUPPORTED_RETRY_RESOURCES = ("detailed", "weapons", "vehicles", "profile")
-RETRY_BACKOFF_SECONDS = (15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60)
+RETRY_BACKOFF_SECONDS = (5 * 60, 15 * 60, 30 * 60, 60 * 60)
 
 
 def retry_delay_seconds(consecutive_failure_number: int) -> int:

@@ -26,7 +26,7 @@ STOP = False
 HEARTBEAT_SECONDS = 15.0
 IDLE_SLEEP_SECONDS = 0.5
 BUDGET_WAIT_SECONDS = 15.0
-THROTTLE_COOLDOWN_SECONDS = 900
+THROTTLE_COOLDOWN_SECONDS = 135
 COOLDOWN_FILE = Path(os.environ.get("BF4PS_COOLDOWN_FILE", "/var/lib/bf4ps-cooldown/until.json"))
 
 
@@ -219,7 +219,7 @@ def main() -> int:
             message, throttle = describe_result(resource, result)
             print(message, flush=True)
             if throttle:
-                until = persist_cooldown(getattr(result, "retry_after_seconds", 0) or THROTTLE_COOLDOWN_SECONDS)
+                until = persist_cooldown(THROTTLE_COOLDOWN_SECONDS)
                 print(f"THROTTLE SIGNAL; persistent cooldown until_epoch={until:.0f}; no HTTP during cooldown", flush=True)
                 continue
     finally:
