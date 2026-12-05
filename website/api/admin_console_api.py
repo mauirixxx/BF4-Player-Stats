@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from admin_moderation_service import get_exclusion, set_exclusion, validate_identity
 from artwork_store import ArtworkStore, allowed_keys, MAX_INPUT_BYTES
 
@@ -453,22 +454,38 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {'rows': rows})
             except ValueError as exc:
                 return self.reply(400, {'error': str(exc)})
+        if parsed.path == '/search':
+            term = args.get('q', [''])[0].strip()
+            if not 2 <= len(term) <= 80:
+                return self.reply(400, {'error': 'Search requires 2–80 characters'})
+            if term.isascii() and term.isdecimal():
+                persona = int(term)
+                if not 0 < persona <= 9223372036854775807:
+                    return self.reply(400, {'error': 'Invalid persona ID'})
+                predicate = 's.persona_id = :value'
+                params = {'value': persona}
+            else:
+                predicate = 'lower(s.current_name) LIKE lower(:value)'
+                params = {'value': '%' + term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'}
+            try:
+                with engine.connect() as conn:
+                    conn.execute(text("SET LOCAL statement_timeout='5000ms'"))
+                    rows = conn.execute(text("""
+                        SELECT s.soldier_id,s.platform,s.persona_id,s.current_name,
+                               COALESCE(e.active,false) AS excluded,e.reason_code
+                        FROM public.soldiers s
+                        LEFT JOIN public.player_exclusions e
+                          ON e.platform=s.platform AND e.persona_id=s.persona_id
+                        WHERE """ + predicate + """
+                        ORDER BY s.soldier_id DESC LIMIT 30
+                    """), params).mappings().all()
+            except (PoolTimeout, DBAPIError):
+                import logging
+                logging.exception('Moderation search database failure')
+                return self.reply(503, {'error': 'Search temporarily unavailable; please retry'})
+            return self.reply(200, {'rows': [dict(row) for row in rows]})
         with engine.connect() as conn:
-            if parsed.path == '/search':
-                term = args.get('q', [''])[0].strip()
-                if not 2 <= len(term) <= 80:
-                    return self.reply(400, {'error': 'Search requires 2–80 characters'})
-                rows = conn.execute(text("""
-                    SELECT s.soldier_id,s.platform,s.persona_id,s.current_name,
-                           COALESCE(e.active,false) AS excluded,e.reason_code
-                    FROM public.soldiers s
-                    LEFT JOIN public.player_exclusions e
-                      ON e.platform=s.platform AND e.persona_id=s.persona_id
-                    WHERE s.current_name ILIKE :q OR s.persona_id::text=:exact
-                    ORDER BY s.soldier_id DESC LIMIT 30
-                """), {'q': '%' + term.replace('%', '\\%').replace('_', '\\_') + '%',
-                       'exact': term}).mappings().all()
-            elif parsed.path == '/exclusions':
+            if parsed.path == '/exclusions':
                 rows = conn.execute(text("""
                     SELECT platform,persona_id,reason_code,created_by,created_at,updated_at
                     FROM public.player_exclusions WHERE active
@@ -580,7 +597,7 @@ def main():
     if not all((catalog_path, private_path, public_path)):
         raise RuntimeError('Artwork directories must be configured before starting admin API')
     artwork_store = ArtworkStore(private_path, public_path, allowed_keys(catalog_path, str(Path(catalog_path).with_name('equipment-names.js'))), catalog_path)
-    engine = create_engine(cfg['BF4PS_DATABASE_URL'], pool_pre_ping=True, pool_size=2, max_overflow=0)
+    engine = create_engine(cfg['BF4PS_DATABASE_URL'], pool_pre_ping=True, pool_size=4, max_overflow=2, pool_timeout=5)
     # A loopback-only service; public access requires separately reviewed proxy authentication.
     server = ThreadingHTTPServer(('127.0.0.1', 8767), Handler)
     server.serve_forever()
