@@ -15,6 +15,9 @@ services:
       context: ../..
     image: bf4-player-stats:collector-rnt-bootstrap
     restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /var/lib/bf4ps-cooldown:/var/lib/bf4ps-cooldown
     env_file: ./collector.env
     command: ["python", "/app/scripts/bf4ps_production_collector.py"]
     profiles: ["collector"]

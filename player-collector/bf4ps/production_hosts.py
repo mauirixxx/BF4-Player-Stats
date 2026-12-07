@@ -35,7 +35,15 @@ HOSTS = {
 
 COLLECTOR_UUIDS = tuple(host.collector_uuid for host in HOSTS.values())
 RESOURCES = ("detailed", "weapons", "vehicles", "profile")
-REQUEST_INTERVAL_SECONDS = 6.0
+def resolve_request_interval(environ=None):
+    env = os.environ if environ is None else environ
+    value = float(env.get("BF4PS_REQUEST_INTERVAL_SECONDS", "4"))
+    if not 4.0 <= value <= 60.0:
+        raise ValueError("BF4PS_REQUEST_INTERVAL_SECONDS must be between 4 and 60")
+    return value
+
+
+REQUEST_INTERVAL_SECONDS = resolve_request_interval()
 LEASE_SECONDS = 120
 SOFTWARE_VERSION = "1.0.0rc1"
 
