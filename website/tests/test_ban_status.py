@@ -40,8 +40,15 @@ class AliasTests(unittest.TestCase):
 
     def test_ambiguous_or_wrong_identity(self):
         identity = {'game': 'bf4', 'persona_id': 123}
-        for identities in ([identity, identity], [{'game': 'bf4', 'persona_id': 456}], []):
-            self.assertEqual(refresh.aliases_from_player({'personae': identities, 'names': []}, 123), [])
+        names = [{'name': 'Alias', 'first_seen': '2025-01-01T00:00:00Z'}]
+        for identities in ([identity, {'game': 'bf3', 'persona_id': 456}], [{'game': 'bf4', 'persona_id': 456}], [{'game': 'bf3', 'persona_id': 123}], [], [identity, None]):
+            with self.assertLogs(level='WARNING'):
+                self.assertEqual(refresh.aliases_from_player({'personae': identities, 'names': names}, 123), [])
+
+    def test_same_persona_across_games(self):
+        player = {'personae': [{'game': game, 'persona_id': 123} for game in ('bf4', 'bf3', 'bfh')],
+                  'names': [{'name': 'Alias', 'first_seen': '2025-01-01T00:00:00Z'}]}
+        self.assertEqual([r[0] for r in refresh.aliases_from_player(player, 123)], ['Alias'])
 
     def test_fetch_reuses_player_response(self):
         player = {'id': UUID, 'bans': [], 'personae': [{'game': 'bf4', 'persona_id': 123}],

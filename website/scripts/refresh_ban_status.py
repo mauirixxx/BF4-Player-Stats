@@ -27,12 +27,12 @@ def get(path, params=None):
 def aliases_from_player(player, persona):
     """Only attribute player-level names to an unambiguous BF4 identity."""
     personae = player.get('personae')
-    if not isinstance(personae, list) or len(personae) != 1:
-        return []
-    identity = personae[0]
-    if (not isinstance(identity, dict) or identity.get('game') != 'bf4'
-            or type(identity.get('persona_id')) is not int
-            or identity['persona_id'] != persona):
+    if (not isinstance(personae, list) or not personae
+            or any(not isinstance(identity, dict)
+                   or type(identity.get('persona_id')) is not int
+                   or identity['persona_id'] != persona for identity in personae)
+            or not any(identity.get('game') == 'bf4' for identity in personae)):
+        logging.warning('alias identity rejected persona=%s', persona)
         return []
     names = player.get('names')
     if not isinstance(names, list):
@@ -124,10 +124,11 @@ def save(engine,persona,result):
         if aliases:
             try:
                 with conn.begin_nested():
-                    conn.execute(ALIAS_UPSERT, [
+                    changed = conn.execute(ALIAS_UPSERT, [
                         {'id': soldier, 'name': name, 'first': first, 'last': last}
                         for name, first, last in aliases
-                    ])
+                    ]).rowcount
+                logging.info('alias enrichment soldier=%s accepted=%s changed=%s', soldier, len(aliases), changed)
             except SQLAlchemyError as exc:
                 logging.warning('alias enrichment failed soldier=%s type=%s', soldier, type(exc).__name__)
         return True
