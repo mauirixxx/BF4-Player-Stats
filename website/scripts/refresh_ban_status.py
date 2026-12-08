@@ -5,6 +5,7 @@ Requires BF4PS_DATABASE_URL. Never turns an API failure into a clean result.
 Does not run on page views; use a controlled scheduled queue for backfills.
 """
 import argparse
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 import json
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 
 BASE = 'https://api.battlefield.agency'
 
@@ -21,6 +23,52 @@ def get(path, params=None):
         if r.status != 200:
             raise ValueError('Unexpected API status')
         return json.load(r)
+
+def aliases_from_player(player, persona):
+    """Only attribute player-level names to an unambiguous BF4 identity."""
+    personae = player.get('personae')
+    if not isinstance(personae, list) or len(personae) != 1:
+        return []
+    identity = personae[0]
+    if (not isinstance(identity, dict) or identity.get('game') != 'bf4'
+            or type(identity.get('persona_id')) is not int
+            or identity['persona_id'] != persona):
+        return []
+    names = player.get('names')
+    if not isinstance(names, list):
+        return []
+    bounds = {}
+    for item in names:
+        if not isinstance(item, dict):
+            continue
+        name, raw = item.get('name'), item.get('first_seen')
+        if not isinstance(name, str) or not name.strip() or '\x00' in name or not isinstance(raw, str):
+            continue
+        try:
+            if 'T' not in raw:
+                continue
+            seen = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+            seen = seen.replace(tzinfo=timezone.utc) if seen.tzinfo is None else seen.astimezone(timezone.utc)
+            if seen > datetime.now(timezone.utc):
+                continue
+            name.encode('utf-8')
+        except (ValueError, OverflowError, UnicodeError):
+            continue
+        first, last = bounds.get(name, (seen, seen))
+        bounds[name] = min(first, seen), max(last, seen)
+    return [(name, *bounds[name]) for name in sorted(bounds)]
+
+
+ALIAS_UPSERT = text("""
+INSERT INTO public.soldier_names (soldier_id,name,first_seen_at,last_seen_at)
+VALUES (:id,:name,:first,:last)
+ON CONFLICT (soldier_id,name) DO UPDATE SET
+    first_seen_at=LEAST(soldier_names.first_seen_at,EXCLUDED.first_seen_at),
+    last_seen_at=GREATEST(soldier_names.last_seen_at,EXCLUDED.last_seen_at)
+WHERE soldier_names.first_seen_at > EXCLUDED.first_seen_at
+   OR soldier_names.last_seen_at < EXCLUDED.last_seen_at
+""")
+
 
 def fetch(persona):
     player = get('/api/player/by-persona_id/bf4/' + quote(str(persona), safe=''))
@@ -50,12 +98,12 @@ def fetch(persona):
             bf4db_reason = item.get('reason')
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return player_uuid,ba,reason,bf4db,bf4db_reason
+    return player_uuid,ba,reason,bf4db,bf4db_reason,aliases_from_player(player, persona)
 
 def save(engine,persona,result):
-    player_uuid,ba,reason,bf4db,bf4db_reason=result
+    player_uuid,ba,reason,bf4db,bf4db_reason,aliases=result
     with engine.begin() as conn:
-        soldier=conn.execute(text("SELECT soldier_id FROM public.soldiers WHERE persona_id=:persona AND platform='pc'"),{'persona':persona}).scalar_one_or_none()
+        soldier=conn.execute(text("SELECT soldier_id FROM public.soldiers WHERE persona_id=:persona AND platform='pc' AND NOT EXISTS (SELECT 1 FROM public.player_exclusions e WHERE e.persona_id=:persona AND e.platform='pc' AND e.active)"),{'persona':persona}).scalar_one_or_none()
         if soldier is None:
             return False
         conn.execute(text('''
@@ -73,6 +121,15 @@ def save(engine,persona,result):
                 bf4db_checked_at=COALESCE(EXCLUDED.bf4db_checked_at,public.soldier_ban_status.bf4db_checked_at),
                 updated_at=now()
         '''),{'id':soldier,'uuid':player_uuid,'ba':ba,'reason':reason,'bf4db':bf4db,'bf4db_reason':bf4db_reason})
+        if aliases:
+            try:
+                with conn.begin_nested():
+                    conn.execute(ALIAS_UPSERT, [
+                        {'id': soldier, 'name': name, 'first': first, 'last': last}
+                        for name, first, last in aliases
+                    ])
+            except SQLAlchemyError as exc:
+                logging.warning('alias enrichment failed soldier=%s type=%s', soldier, type(exc).__name__)
         return True
 
 def main():
