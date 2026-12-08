@@ -12,6 +12,10 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 import re
 import hashlib
+import logging
+
+logger = logging.getLogger(__name__)
+_BIGINT_MAX = "9223372036854775807"
 
 
 class ProfileFetchError(Exception):
@@ -24,6 +28,7 @@ class ProfileObservation:
     access_state: str
     country_code: str | None
     country_name: str | None
+    battlelog_user_id: int | None = None
 
 
 class _ProfileHTML(HTMLParser):
@@ -95,20 +100,31 @@ def parse_profile_html(username: str, html: str, *, expected_persona_id: int | N
         raise ProfileFetchError("empty Battlelog profile HTML")
     parser = _ProfileHTML()
     parser.feed(html)
+    account_id = None
+    if len(parser.account_ids) == 1:
+        raw = parser.account_ids[0]
+        digits = raw.lstrip("0") or "0"
+        if (len(digits), digits) > (len(_BIGINT_MAX), _BIGINT_MAX):
+            logger.warning(
+                "BATTLELOG_ACCOUNT_ID_OVERFLOW account_id=%s username=%r persona_id=%s platform=%s",
+                raw, username, expected_persona_id, expected_platform,
+            )
+        elif digits != "0":
+            account_id = int(digits)
     text = " ".join(parser.text_parts).casefold()
     if "only sharing" in text and "friends" in text:
-        return ProfileObservation(username, "friends_only", None, None)
+        return ProfileObservation(username, "friends_only", None, None, account_id)
     if len(parser.flag_candidates) > 1 and len(set(parser.flag_candidates)) > 1:
         raise ProfileFetchError("ambiguous country flags")
     if parser.flag_candidates:
         code, name = parser.flag_candidates[0]
-        return ProfileObservation(username, "public_country", code, name)
+        return ProfileObservation(username, "public_country", code, name, account_id)
     if parser.has_presentation or "presentation" in text:
-        return ProfileObservation(username, "public_no_country", None, None)
+        return ProfileObservation(username, "public_no_country", None, None, account_id)
     if (expected_persona_id is not None and expected_platform is not None
             and len(parser.account_ids) == 1
             and (expected_persona_id, expected_platform) in parser.soldier_identities):
-        return ProfileObservation(username, "public_no_country", None, None)
+        return ProfileObservation(username, "public_no_country", None, None, account_id)
     raise ProfileFetchError("unrecognized Battlelog profile HTML; not safe to classify")
 
 

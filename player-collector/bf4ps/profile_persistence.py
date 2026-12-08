@@ -26,15 +26,17 @@ def persist_profile_success(conn: Connection, *, job: ClaimedJob,
         raise RuntimeError("profile success rejected: lease ownership lost")
     profile_id = conn.execute(text("""
         INSERT INTO battlelog_profiles
-          (battlelog_username, country_code, country_name, access_state,
+          (battlelog_username, battlelog_user_id, country_code, country_name, access_state,
            last_checked_at, last_success_at, last_error)
-        VALUES (:username, :code, :country, :state, :at, :at, NULL)
+        VALUES (:username, :account_id, :code, :country, :state, :at, :at, NULL)
         ON CONFLICT (lower(battlelog_username)) DO UPDATE SET
+          battlelog_user_id=COALESCE(EXCLUDED.battlelog_user_id, battlelog_profiles.battlelog_user_id),
           country_code=EXCLUDED.country_code, country_name=EXCLUDED.country_name,
           access_state=EXCLUDED.access_state, last_checked_at=EXCLUDED.last_checked_at,
           last_success_at=EXCLUDED.last_success_at, last_error=NULL, updated_at=now()
         RETURNING profile_id
-    """), dict(username=observation.username, code=observation.country_code,
+    """), dict(username=observation.username, account_id=observation.battlelog_user_id,
+               code=observation.country_code,
                country=observation.country_name, state=observation.access_state,
                at=observed_at)).scalar_one()
     conn.execute(text("""
