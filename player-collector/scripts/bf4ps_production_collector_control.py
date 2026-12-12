@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 
+from bf4ps.schema_compatibility import COLLECTOR_REVISIONS
 from sqlalchemy import create_engine, text
 
 from bf4ps.config import database_url
@@ -44,20 +45,7 @@ def main() -> int:
             production_resume = not desired and db == PRODUCTION_DATABASE
             allowed_db = db == TEST_DATABASE or (db == PRODUCTION_DATABASE and (desired or args.approve_production_physical_dispatch))
             # Additive migrations must not make production drain/resume unusable.
-            production_revisions = tuple(
-                f"{n:04d}_{name}" for n, name in (
-                    (8, "runtime_budgets"), (9, "manual_requests"),
-                    (10, "manual_api_function"), (11, "manual_verification"),
-                    (12, "manual_verify_api"), (13, "indexed_equipment_rankings"),
-                    (14, "equipment_populations"), (15, "rank_generations"),
-                    (16, "rank_scope_versions"), (17, "rank_immutable_scores"),
-                    (18, "distributed_rank_queue"),
-                    (19, "soldier_search_trigrams"), (20, "compact_rank_snapshots"),
-                    (21, "reconcile_player_exclusions"), (22, "compact_blocks_only_format"),
-                    (23, "compact_exclusion_guard"), (24, "profile_lookup_idx"),
-                    (25, "compact_lookup_fk_idx"), (26, "general_rank_snapshots"), (27, "soldier_ban_status"),
-                )
-            )
+            production_revisions = tuple(COLLECTOR_REVISIONS)
             allowed_revision = (
                 (EXPECTED_REVISION, STAGE9C_REVISION, STAGE9C_SOAK_REVISION, "0007_physical_dispatch_gate") + production_revisions
                 if desired else (production_revisions if production_resume else (EXPECTED_REVISION,))
