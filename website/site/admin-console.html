@@ -44,7 +44,15 @@ th{color:var(--muted)}.scroll{overflow-x:auto}.muted{color:var(--muted)}.error{c
 <label for="currentPassword">Current password</label><input type="password" id="currentPassword" autocomplete="current-password" required>
 <label for="newPassword">New password (16–128 characters)</label><input type="password" id="newPassword" autocomplete="new-password" minlength="16" maxlength="128" required>
 <label for="confirmPassword">Confirm new password</label><input type="password" id="confirmPassword" autocomplete="new-password" minlength="16" maxlength="128" required>
-<div style="margin-top:12px"><button type="submit">Change password and sign out</button></div></form></section></div><div data-section="database" class="hidden"><section class="card"><div class="row" style="justify-content:space-between"><h2>Database health</h2><button type="button" class="outline" id="refreshDatabase">Refresh</button></div><div class="db-metric"><small>Database size</small><strong id="dbSize">Loading…</strong></div><div class="db-metric"><small>Transactions per second (since last refresh)</small><strong id="dbTps">Sampling…</strong></div><div class="db-metric"><small>Current connections</small><strong id="dbConnections">—</strong></div><div class="db-metric"><small>Alembic revision</small><strong id="dbAlembic" style="font-size:15px;overflow-wrap:anywhere">—</strong></div><div class="db-metric"><small>Primary disk space remaining</small><strong id="dbDisk">—</strong><div id="dbDiskDetail" class="muted"></div></div><div class="db-metric"><small>Replica WAL backlog</small><div id="dbReplicas" class="muted">Loading…</div></div><p id="dbSampleTime" class="muted"></p></section>
+<div style="margin-top:12px"><button type="submit">Change password and sign out</button></div></form></section></div><div data-section="database" class="hidden"><section class="card"><div class="row" style="justify-content:space-between"><h2>Database health</h2><button type="button" class="outline" id="refreshDatabase">Refresh</button></div><div class="db-metric"><small>Database size</small><strong id="dbSize">Loading…</strong></div><div class="db-metric"><small>Transactions per second (since last refresh)</small><strong id="dbTps">Sampling…</strong></div><div class="db-metric"><small>Current connections</small><strong id="dbConnections">—</strong></div><div class="db-metric"><small>Alembic revision</small><strong id="dbAlembic" style="font-size:15px;overflow-wrap:anywhere">—</strong></div><div class="db-metric"><small>Primary disk space remaining</small><strong id="dbDisk">—</strong><div id="dbDiskDetail" class="muted"></div></div><div class="db-metric"><small>Database growth since previous refresh</small><strong id="dbGrowth">Sampling…</strong><div class="muted">Browser-local comparison; refresh again to measure the rate.</div></div>
+<div class="db-metric"><small>Compact ranking blocks (including TOAST and indexes)</small><strong id="dbRankBlocks">—</strong><div id="dbRankShare" class="muted"></div></div>
+<div class="db-metric"><small>Estimated live / dead compact block rows</small><strong id="dbRankRows">—</strong><div class="muted">PostgreSQL statistics estimates, not reclaimable byte counts.</div></div>
+<div class="db-metric"><small>Compact ranking vacuum</small><strong id="dbRankVacuum">—</strong><div id="dbRankVacuumDetail" class="muted"></div></div>
+<div class="db-metric"><small>Compact ranking TOAST storage (including indexes)</small><strong id="dbToastSize">—</strong><div id="dbToastHeap" class="muted"></div></div>
+<div class="db-metric"><small>Estimated live / dead TOAST tuples</small><strong id="dbToastRows">—</strong><div class="muted">Payload chunks, not compact block rows or reclaimable bytes.</div></div>
+<div class="db-metric"><small>Compact ranking TOAST vacuum</small><strong id="dbToastVacuum">—</strong><div id="dbToastDetail" class="muted"></div></div>
+<div class="db-metric"><small>Published ranking scopes</small><strong id="dbRankScopes">—</strong><div class="muted">Current leaderboard pointers; not a generation backlog count.</div></div>
+<div class="db-metric"><small>Replica WAL backlog</small><div id="dbReplicas" class="muted">Loading…</div></div><p id="dbSampleTime" class="muted"></p></section>
 </div><div data-section="moderation" class="hidden"><div class="grid">
 <section class="card"><h2>Find soldier</h2><form id="searchForm">
 <label for="query">Name or exact persona ID</label><input id="query" minlength="2" maxlength="80" required>
@@ -152,6 +160,25 @@ async function loadDatabase(){
   }
   if(!(storage.replicas||[]).length)replicas.textContent='No physical replicas reported';
 
+  const rank=d.ranking_storage||{};
+  $('dbRankBlocks').textContent=rank.blocks_bytes==null?'Unavailable':size(rank.blocks_bytes);
+  $('dbRankShare').textContent=rank.blocks_bytes!=null&&d.size_bytes?((Number(rank.blocks_bytes)/Number(d.size_bytes))*100).toFixed(1)+'% of database':'';
+  $('dbRankRows').textContent=rank.estimated_live_rows==null?'Unavailable':Number(rank.estimated_live_rows).toLocaleString()+' live / '+Number(rank.estimated_dead_rows).toLocaleString()+' dead';
+  $('dbRankScopes').textContent=rank.published_scopes==null?'Unavailable':Number(rank.published_scopes).toLocaleString();
+  const v=rank.vacuum;
+  $('dbRankVacuum').textContent=v?(v.phase||'Running'):'No compact-block vacuum active';
+  $('dbRankVacuumDetail').textContent=v?(v.relation_name||'')+' · '+(Number(v.heap_blks_total)>0?(100*Number(v.heap_blks_scanned)/Number(v.heap_blks_total)).toFixed(1)+'% heap scanned':'progress unavailable'):(rank.last_autovacuum?'Last table autovacuum: '+new Date(rank.last_autovacuum).toLocaleString():'No recent table autovacuum recorded');
+  const toast=rank.toast||{}, tv=rank.toast_vacuum;
+  $('dbToastSize').textContent=toast.total_bytes==null?'Unavailable':size(toast.total_bytes);
+  $('dbToastHeap').textContent=toast.heap_bytes==null?'':'Heap: '+size(toast.heap_bytes);
+  $('dbToastRows').textContent=toast.estimated_live_rows==null?'Unavailable':Number(toast.estimated_live_rows).toLocaleString()+' live / '+Number(toast.estimated_dead_rows).toLocaleString()+' dead';
+  $('dbToastVacuum').textContent=tv?(tv.phase||'Running'):(rank.toast?'No TOAST vacuum active':'Unavailable');
+  $('dbToastDetail').textContent=(tv?(tv.relation_name||'')+' · '+(Number(tv.heap_blks_total)>0?(100*Number(tv.heap_blks_scanned)/Number(tv.heap_blks_total)).toFixed(1)+'% heap scanned':'progress unavailable')+(tv.elapsed_seconds==null?'':' · '+(Number(tv.elapsed_seconds)/3600).toFixed(2)+' hours elapsed')+' · ':'')+(toast.last_autovacuum?'Last TOAST autovacuum: '+new Date(toast.last_autovacuum).toLocaleString():'No recent TOAST autovacuum recorded');
+
+  const previous=lastDatabaseSample;
+  const dt=previous?Number(d.sampled_at)-Number(previous.sampled_at):0;
+  const delta=previous?Number(d.size_bytes)-Number(previous.size_bytes):0;
+  $('dbGrowth').textContent=dt>0?(delta>=0?'+':'-')+size(Math.abs(delta))+' in '+Math.round(dt)+'s ('+(delta>=0?'+':'-')+(Math.abs(delta)/1073741824/dt*3600).toFixed(2)+' GiB/hour)':'Sampling…';
   const prior=lastDatabaseSample;
   const elapsed=prior?Number(d.sampled_at)-Number(prior.sampled_at):0;
   const sameReset=prior&&d.stats_reset===prior.stats_reset;
