@@ -16,7 +16,7 @@ def run():
         if conn.execute(text('SELECT current_database()')).scalar_one()!='bf4_playerstats':
             raise RuntimeError('Wrong database')
         revision=conn.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-        if revision!='0027_soldier_ban_status':
+        if revision not in ('0027_soldier_ban_status', '0028_runtime_budget_range'):
             raise RuntimeError(f'Unexpected Alembic revision: {revision}')
         actionable=conn.execute(text("""SELECT count(*) FROM collection_jobs
             WHERE lane='background' AND (status IN ('claimed','running')
