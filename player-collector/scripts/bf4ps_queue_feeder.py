@@ -2,6 +2,7 @@
 """Bounded production bootstrap queue replenishment; no Battlelog requests."""
 from __future__ import annotations
 import os
+from bf4ps.schema_compatibility import FEEDER_REVISIONS
 from sqlalchemy import create_engine, text
 
 RESOURCES=('detailed','weapons','vehicles','profile')
@@ -16,7 +17,7 @@ def run():
         if conn.execute(text('SELECT current_database()')).scalar_one()!='bf4_playerstats':
             raise RuntimeError('Wrong database')
         revision=conn.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-        if revision!='0027_soldier_ban_status':
+        if revision not in FEEDER_REVISIONS:
             raise RuntimeError(f'Unexpected Alembic revision: {revision}')
         actionable=conn.execute(text("""SELECT count(*) FROM collection_jobs
             WHERE lane='background' AND (status IN ('claimed','running')

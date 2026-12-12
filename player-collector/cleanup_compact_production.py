@@ -4,6 +4,7 @@ Never delete a published pointer, a generation with legacy rows, or a legacy poi
 """
 import argparse
 import os
+from bf4ps.schema_compatibility import COMPACT_V2_REVISIONS
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -49,7 +50,7 @@ def main():
         with engine.begin() as c:
             c.execute(text('SET LOCAL statement_timeout = :ms'.replace(':ms', str(a.statement_timeout_ms))))
             c.execute(text('SET LOCAL lock_timeout = :ms'.replace(':ms', str(a.lock_timeout_ms))))
-            if c.execute(text('SELECT version_num FROM alembic_version')).scalar_one() not in ('0023_compact_exclusion_guard', '0024_profile_lookup_idx', '0025_compact_lookup_fk_idx', '0026_general_rank_snapshots', '0027_soldier_ban_status'):
+            if c.execute(text('SELECT version_num FROM alembic_version')).scalar_one() not in COMPACT_V2_REVISIONS:
                 raise RuntimeError('unexpected schema revision')
             ids=c.execute(QUERY,{'keep':a.keep,'limit':a.limit}).scalars().all()
             print('eligible compact generations',ids,flush=True)

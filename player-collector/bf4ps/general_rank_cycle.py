@@ -6,13 +6,14 @@ ones. Publication uses the publisher's transaction advisory lock.
 """
 import argparse
 import os
+from bf4ps.schema_compatibility import GENERAL_RANK_REVISIONS
 from sqlalchemy import create_engine, text
 from bf4ps.general_rank_publisher import METRICS, PLATFORMS, build_scope
 
 def select_next_scope(conn):
     revision = conn.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-    if revision != '0026_general_rank_snapshots':
-        raise RuntimeError(f'Expected Alembic 0026, found {revision}')
+    if revision not in GENERAL_RANK_REVISIONS:
+        raise RuntimeError(f'Unsupported general ranking schema revision {revision}')
     published = {(r.metric, r.platform): r.published_at for r in
                  conn.execute(text('SELECT metric,platform,published_at FROM general_rank_published'))}
     # Stable tie-breaker ensures predictable bootstrap and avoids random churn.

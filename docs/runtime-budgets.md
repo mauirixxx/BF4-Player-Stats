@@ -2,7 +2,7 @@
 
 ## Source of truth
 
-Production PostgreSQL database `bf4_playerstats` is the sole authority for the two fleet-wide hourly limits. Migration `0008_runtime_budgets` creates singleton table `runtime_budgets` with `singleton = true`, `physical_dispatches_per_hour`, `background_slots_per_hour`, and `updated_at`. Initial values are 4800 and 4800. The database validates positive limits, maximum 5760 physical dispatches per rolling hour, and background slots no greater than physical capacity. No new collectors are automatically enabled by migration.
+Production PostgreSQL database `bf4_playerstats` is the sole authority for the two fleet-wide hourly limits. Migration `0008_runtime_budgets` creates singleton table `runtime_budgets` with `singleton = true`, `physical_dispatches_per_hour`, `background_slots_per_hour`, and `updated_at`. Initial values are 4800 and 4800. The database validates positive limits, and background slots no greater than physical capacity. No new collectors are automatically enabled by migration.
 
 ## Runtime semantics
 
@@ -16,4 +16,4 @@ Run tests and verify live schema revision 0007 before migration. Apply additive 
 
 ## Operator tuning
 
-Change the two values together in one transaction; use `UPDATE runtime_budgets SET physical_dispatches_per_hour = ..., background_slots_per_hour = ..., updated_at = now() WHERE singleton = true`. Database constraints reject invalid combinations. The current upper bound of 5760 is a safety policy, not a promise Battlelog tolerates that throughput. Monitor throttling, dispatch count, and collector heartbeats after each increase.
+Change the two values together in one transaction; use `UPDATE runtime_budgets SET physical_dispatches_per_hour = ..., background_slots_per_hour = ..., updated_at = now() WHERE singleton = true`. Database constraints reject invalid combinations. Migration 0028 removes the fixed 5760 ceiling while retaining positive integer limits and the background-to-physical constraint. Deploy compatible services before applying 0028; existing budget values are preserved. Downgrade requires both budgets at or below 5760. Configured throughput is not a promise Battlelog tolerates it. Monitor throttling, dispatch count, and collector heartbeats after each increase.

@@ -42,7 +42,7 @@ def test_revision_gate_prevents_writes():
             calls.append(str(statement))
             return Result()
 
-    with pytest.raises(RuntimeError, match='Expected Alembic 0026'):
+    with pytest.raises(RuntimeError, match='Unsupported general ranking schema revision'):
         publisher.build_scope(Conn(), 'kills', 'all')
     assert len(calls) == 2
     assert not any('INSERT' in sql for sql in calls)

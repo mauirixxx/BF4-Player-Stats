@@ -7,6 +7,7 @@ A minimum age protects recent readers and provides a rollback window.
 """
 import argparse
 import os
+from bf4ps.schema_compatibility import GENERAL_RANK_REVISIONS
 from sqlalchemy import create_engine, text
 
 LOCK_A, LOCK_B = 640041, 260026
@@ -16,8 +17,8 @@ def prune_one(conn, min_age_minutes=60):
         raise ValueError('Retention grace must be at least 60 minutes')
     conn.execute(text('SELECT pg_advisory_xact_lock(:a,:b)'), {'a':LOCK_A,'b':LOCK_B})
     revision=conn.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-    if revision!='0026_general_rank_snapshots':
-        raise RuntimeError(f'Expected Alembic 0026, found {revision}')
+    if revision not in GENERAL_RANK_REVISIONS:
+        raise RuntimeError(f'Unsupported general ranking schema revision {revision}')
     # Keep latest two completed generations per metric/platform, even if the
     # older one is unpublished. Incomplete generations are not touched.
     candidate=conn.execute(text("""
