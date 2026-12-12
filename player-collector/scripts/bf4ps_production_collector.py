@@ -12,6 +12,7 @@ import signal
 import socket
 import time
 
+from bf4ps.schema_compatibility import COLLECTOR_REVISIONS
 from sqlalchemy import create_engine, text
 
 from bf4ps.collector_runtime import heartbeat_collector, register_collector, stop_collector
@@ -140,18 +141,7 @@ def main() -> int:
         # Revisions 0009-0019 are additive descendants of the physical
         # dispatch gate. A strict equality check to 0008 stopped the entire
         # collector fleet when ranking schema 0018 was installed.
-        supported_revisions = frozenset({
-            "0008_runtime_budgets", "0009_manual_requests",
-            "0010_manual_api_function", "0011_manual_verification",
-            "0012_manual_verify_api", "0013_indexed_equipment_rankings",
-            "0014_equipment_populations", "0015_rank_generations",
-            "0016_rank_scope_versions", "0017_rank_immutable_scores",
-            "0018_distributed_rank_queue",
-            "0019_soldier_search_trigrams",
-            "0020_compact_rank_snapshots", "0021_reconcile_player_exclusions",
-            "0022_compact_blocks_only_format", "0023_compact_exclusion_guard",
-            "0024_profile_lookup_idx", "0025_compact_lookup_fk_idx", "0026_general_rank_snapshots", "0027_soldier_ban_status", "0028_runtime_budget_range",
-        })
+        supported_revisions = COLLECTOR_REVISIONS
         if revision not in supported_revisions:
             raise SystemExit(f"REFUSING: unverified production schema revision {revision!r}")
         required_tables = ("outbound_dispatches", "runtime_budgets", "collectors", "collection_jobs")
