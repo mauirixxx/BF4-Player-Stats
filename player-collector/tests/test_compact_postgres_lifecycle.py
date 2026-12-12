@@ -16,7 +16,7 @@ class Lifecycle(unittest.TestCase):
             with e.begin() as c:
                 r=c.execute(text(q),p)
                 return r.scalar() if r.returns_rows else None
-        self.assertEqual(sql('SELECT version_num FROM alembic_version'),'0027_soldier_ban_status')
+        self.assertEqual(sql('SELECT version_num FROM alembic_version'),'0028_runtime_budget_range')
         self.assertEqual(sql('SELECT count(*) FROM equipment_rank_generations'),0)
         w,t=str(uuid.uuid4()),str(uuid.uuid4())
         item=sql("INSERT INTO weapon_catalog(weapon_guid,name,first_seen_at,last_seen_at) VALUES ('test','test',now(),now()) RETURNING weapon_id")
