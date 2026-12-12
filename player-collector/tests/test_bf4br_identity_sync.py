@@ -6,4 +6,3 @@ def test_bf4br_platform_mapping():
 def test_bounded_batch():
     assert 0 < BATCH <= 1000
 
-[executed on device: tcou (720a0073-649a-4660-8c09-00c2e6d0e587)]
