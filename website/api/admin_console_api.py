@@ -398,7 +398,58 @@ class Handler(BaseHTTPRequestHandler):
                     """)).mappings().one()
                 with engine.connect() as conn:
                     storage = conn.execute(text('SELECT public.bf4ps_admin_storage_health()')).scalar_one()
-                return self.reply(200, {**dict(data), 'storage':storage, 'sampled_at': float(data['sampled_at']), 'stats_reset': str(data['stats_reset']) if data['stats_reset'] else None})
+                # Read-only, bounded monitoring; optional metrics must not break existing health.
+                ranking_storage = {}
+                try:
+                    with engine.connect() as conn:
+                        conn.execute(text('SET TRANSACTION READ ONLY'))
+                        conn.execute(text("SET LOCAL statement_timeout='2500ms'"))
+                        table = conn.execute(text("""
+                            SELECT pg_total_relation_size('public.equipment_rank_compact_blocks') AS blocks_bytes,
+                                   pg_total_relation_size('public.equipment_rank_compact_lookup') AS lookup_bytes,
+                                   s.n_live_tup AS estimated_live_rows,
+                                   s.n_dead_tup AS estimated_dead_rows,
+                                   s.last_autovacuum
+                            FROM pg_stat_user_tables s
+                            WHERE s.relid='public.equipment_rank_compact_blocks'::regclass
+                        """)).mappings().one()
+                        toast = conn.execute(text("""
+                            SELECT pg_total_relation_size(c.reltoastrelid) AS total_bytes,
+                                   pg_relation_size(c.reltoastrelid) AS heap_bytes,
+                                   st.n_live_tup AS estimated_live_rows,
+                                   st.n_dead_tup AS estimated_dead_rows,
+                                   st.last_autovacuum
+                            FROM pg_class c
+                            LEFT JOIN pg_stat_all_tables st ON st.relid=c.reltoastrelid
+                            WHERE c.oid='public.equipment_rank_compact_blocks'::regclass
+                              AND c.reltoastrelid<>0
+                        """)).mappings().first()
+                        vacuums = conn.execute(text("""
+                            SELECT p.phase,p.heap_blks_scanned,p.heap_blks_total,
+                                   p.heap_blks_vacuumed,p.index_vacuum_count,
+                                   p.relid::regclass::text AS relation_name,
+                                   extract(epoch FROM clock_timestamp()-a.query_start)::bigint AS elapsed_seconds,
+                                   p.relid=c.reltoastrelid AS is_toast
+                            FROM pg_stat_progress_vacuum p
+                            JOIN pg_class c ON c.oid='public.equipment_rank_compact_blocks'::regclass
+                            LEFT JOIN pg_stat_activity a ON a.pid=p.pid
+                            WHERE p.relid IN (c.oid,c.reltoastrelid)
+                        """)).mappings().all()
+                        ranking_storage = dict(table)
+                        ranking_storage['last_autovacuum'] = str(table['last_autovacuum']) if table['last_autovacuum'] else None
+                        ranking_storage['vacuum'] = next((dict(v) for v in vacuums if not v['is_toast']), None)
+                        ranking_storage['toast_vacuum'] = next((dict(v) for v in vacuums if v['is_toast']), None)
+                        ranking_storage['toast'] = dict(toast) if toast else None
+                        if toast:
+                            ranking_storage['toast']['last_autovacuum'] = str(toast['last_autovacuum']) if toast['last_autovacuum'] else None
+                        # Scope count is bounded by the compact publication PK, not the large block table.
+                        ranking_storage['published_scopes'] = conn.execute(text(
+                            'SELECT count(*) FROM equipment_rank_compact_published')).scalar_one()
+                except Exception:
+                    import logging
+                    logging.exception('Optional compact ranking storage metrics unavailable')
+                return self.reply(200, {**dict(data), 'storage':storage, 'ranking_storage':ranking_storage,
+                    'sampled_at': float(data['sampled_at']), 'stats_reset': str(data['stats_reset']) if data['stats_reset'] else None})
             except Exception as exc:
                 import logging
                 logging.exception('Database health metrics failed')
