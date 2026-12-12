@@ -1,3 +1,7 @@
+# Alembic 0028 runtime budget range (pending deployment)
+
+Migration `0028_runtime_budget_range` follows `0027_soldier_ban_status`. The singleton `runtime_budgets` table retains its boolean primary key, integer `physical_dispatches_per_hour` and `background_slots_per_hour`, and timestamptz `updated_at`. The physical budget must be positive; the background budget must be between 1 and the physical budget. The former 5760 ceiling is removed (the integer type still bounds representable values). Existing values are unchanged by migration. Downgrade requires reducing both budgets to at most 5760 first. Per-egress pacing is unchanged.
+
 # Alembic 0027 production verification — 2026-11-23 UTC
 
 Standalone `bf4ps-db` upgraded from `0026_general_rank_snapshots` to `0027_soldier_ban_status` and verified with PostgreSQL: nine documented columns, zero initial rows. BA import and BF4DB refresh workers remain inactive.
