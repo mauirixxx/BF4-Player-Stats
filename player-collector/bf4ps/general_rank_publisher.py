@@ -24,7 +24,7 @@ def build_scope(conn, metric: str, platform: str) -> tuple[int, int]:
     # Lock shared across all publishers, intentionally serializing builds.
     conn.execute(text('SELECT pg_advisory_xact_lock(640041, 260026)'))
     revision = conn.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-    if revision not in ('0026_general_rank_snapshots', '0027_soldier_ban_status'):
+    if revision not in ('0026_general_rank_snapshots', '0027_soldier_ban_status', '0028_runtime_budget_range'):
         raise RuntimeError(f'Expected Alembic 0026 or 0027, found {revision}')
     # Prevent a new publisher from replacing the same scope mid-build.
     generation = conn.execute(text('''
