@@ -4,6 +4,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from cleanup_compact_production import QUERY
+from bf4ps.schema_compatibility import VEHICLE_RANK_COVER_REVISION
 
 URL=os.getenv('BF4PS_RANK_TEST_DATABASE_URL')
 @unittest.skipUnless(URL,'requires disposable scratch database')
@@ -16,7 +17,9 @@ class Lifecycle(unittest.TestCase):
             with e.begin() as c:
                 r=c.execute(text(q),p)
                 return r.scalar() if r.returns_rows else None
-        self.assertEqual(sql('SELECT version_num FROM alembic_version'),'0028_runtime_budget_range')
+        self.assertEqual(sql('SELECT version_num FROM alembic_version'),VEHICLE_RANK_COVER_REVISION)
+        self.assertTrue(sql("SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid=to_regclass('public.ix_soldier_vehicle_stats_rank_cover')"))
+        self.assertIn('(vehicle_id, soldier_id) INCLUDE (kills, time_in_seconds, source_fetched_at)', sql("SELECT pg_get_indexdef(to_regclass('public.ix_soldier_vehicle_stats_rank_cover'))"))
         self.assertEqual(sql('SELECT count(*) FROM equipment_rank_generations'),0)
         w,t=str(uuid.uuid4()),str(uuid.uuid4())
         item=sql("INSERT INTO weapon_catalog(weapon_guid,name,first_seen_at,last_seen_at) VALUES ('test','test',now(),now()) RETURNING weapon_id")
