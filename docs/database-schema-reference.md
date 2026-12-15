@@ -1,4 +1,13 @@
-# Alembic 0028 runtime budget range (pending deployment)
+# Alembic 0029 vehicle ranking covering index (pending deployment)
+
+Migration `0029_vehicle_rank_cover_idx` follows `0028_runtime_budget_range`. It adds the non-unique B-tree index `public.ix_soldier_vehicle_stats_rank_cover` to `public.soldier_vehicle_stats`, with key columns `(vehicle_id, soldier_id)` and included columns `(kills, time_in_seconds, source_fetched_at)`. The original primary key `(soldier_id, vehicle_id)` is unchanged. No tables, row shapes, domains, privileges, or runtime-budget values change.
+
+- **Rationale (2026-12-15):** on RNT-02 (PostgreSQL 16, port 5433), two bounded vehicle publications exceeded the existing 120-second source-query timeout. HypoPG 1.4.6 estimated the covering index at 5.21 GiB and selected an index-only scan for four representative vehicle ranking queries. Estimated planner costs fell by 80.7–93.0%; these are not measured runtimes or a guarantee of heap-free scans. A narrower two-key index had modest predicted benefit for the two failed console scopes.
+- **Migration:** use Alembic's autocommit block with `CREATE INDEX CONCURRENTLY`; downgrade drops only this index concurrently. No `IF NOT EXISTS` on upgrade: a failed concurrent creation can leave an invalid index; inspect `pg_index.indisvalid` and `indisready` and the definition before retrying. If the failed index is invalid, deliberately drop that index concurrently before retrying; if the name instead belongs to a valid index, stop and reconcile the definition and revision rather than blindly dropping or stamping.
+- **Rollout:** deploy the shared compatibility allowlist to all collectors, queue feeder, compact publishers/retention and general ranking utilities **before** migrating the production primary. Verify a valid, ready index and the exact key/include order. Keep ranking publishers paused until a bounded real-data canary completes and its superseded generation is safely removed. Monitor index size, collector latency, WAL and storage churn; this index is not a fix for compact TOAST retention.
+- HypoPG is an optional diagnostic extension, not a migration dependency. 0029 does not install it or depend on hypothetical indexes.
+
+# Alembic 0028 runtime budget range (deployed 2026-12-14 UTC on RNT-02 PostgreSQL 16 port 5433)
 
 Migration `0028_runtime_budget_range` follows `0027_soldier_ban_status`. The singleton `runtime_budgets` table retains its boolean primary key, integer `physical_dispatches_per_hour` and `background_slots_per_hour`, and timestamptz `updated_at`. The physical budget must be positive; the background budget must be between 1 and the physical budget. The former 5760 ceiling is removed (the integer type still bounds representable values). Existing values are unchanged by migration. Downgrade requires reducing both budgets to at most 5760 first. Per-egress pacing is unchanged.
 
@@ -132,6 +141,10 @@ For live validation, PostgreSQL introspection (`information_schema`, `pg_catalog
 | `0023_compact_exclusion_guard` | `0022_compact_blocks_only_format` | Adds exclusion fingerprint column |
 | `0024_profile_lookup_idx` | `0023_compact_exclusion_guard` | Concurrent soldier-first Battlelog profile-link lookup index for homepage search |
 | `0025_compact_lookup_fk_idx` | `0024_profile_lookup_idx` | Concurrent `(generation_id, block_id)` index on `equipment_rank_compact_lookup` to accelerate cascading deletion from compact blocks |
+| `0026_general_rank_snapshots` | `0025_compact_lookup_fk_idx` | Independent general ranking snapshots |
+| `0027_soldier_ban_status` | `0026_general_rank_snapshots` | Independent BA and BF4DB ban status |
+| `0028_runtime_budget_range` | `0027_soldier_ban_status` | Remove hardcoded upper runtime-budget bound |
+| `0029_vehicle_rank_cover_idx` | `0028_runtime_budget_range` | Concurrent covering raw vehicle ranking index |
 
 ### Important migration consequence: Gun Master
 
@@ -273,6 +286,8 @@ Columns: `vehicle_id` PK, unique `vehicle_guid`, `name`, `slug`, `category`, `fi
 ### `soldier_vehicle_stats`
 
 Composite PK: (`soldier_id`, `vehicle_id`).
+
+At revision 0029: additional covering B-tree index `ix_soldier_vehicle_stats_rank_cover` on (`vehicle_id`, `soldier_id`) INCLUDE (`kills`, `time_in_seconds`, `source_fetched_at`).
 
 Columns: `soldier_id`, `vehicle_id`, `kills`, `time_in_seconds`, `destroy_x_in_y`, `source_fetched_at`, `updated_at`.
 
