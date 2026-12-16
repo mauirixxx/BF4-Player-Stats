@@ -128,10 +128,16 @@ def get(conn,kind,platform,item):
                 FROM weapon_catalog wc JOIN vehicle_catalog vc ON vc.name=wc.name
             """)).mappings().all()
             if duplicates:
-                ids = [int(r['id']) for r in duplicates]
+                # Probe each distinct candidate once and stop at the first
+                # positive row. Does not require kills to be an index key.
+                ids = sorted({int(r['id']) for r in duplicates})
                 weapon_positive = {int(r['weapon_id']) for r in conn.execute(text("""
-                    SELECT DISTINCT weapon_id FROM soldier_weapon_stats
-                    WHERE weapon_id = ANY(:ids) AND kills > 0
+                    SELECT candidate.id AS weapon_id
+                    FROM unnest(CAST(:ids AS bigint[])) AS candidate(id)
+                    WHERE EXISTS (
+                        SELECT 1 FROM soldier_weapon_stats t
+                        WHERE t.weapon_id = candidate.id AND t.kills > 0
+                    )
                     LIMIT 100
                 """), {'ids': ids}).mappings()}
                 vehicle_positive = {r['name'] for r in conn.execute(text("""
