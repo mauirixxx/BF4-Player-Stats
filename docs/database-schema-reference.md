@@ -1,3 +1,12 @@
+# Alembic 0030 weapon ranking covering index (pending deployment)
+
+Migration `0030_weapon_rank_cover_idx` follows `0029_vehicle_rank_cover_idx`. It adds non-unique B-tree index `public.ix_soldier_weapon_stats_rank_cover` on `public.soldier_weapon_stats`, keyed by `(weapon_id, soldier_id)`, including `(kills, time_equipped_seconds, shots_fired, shots_hit, source_fetched_at)`. The original primary key and the existing production-only kills-ordered index remain intact. No table rows, constraints, collection budgets or ranking retention semantics change.
+
+- **Rationale:** on RNT-02 both the existing Xbox One weapon #150 accuracy source query and an alternative bitmap query hit the 120-second timeout. HypoPG estimated a 20.09 GiB covering index and roughly 34–48% lower planning costs across the sampled scopes, with index-only scans. These estimates are not measured execution times. The raw weapon table has approximately 218 million rows.
+- **Deployment:** compatibility must be rolled out to all strict revision guards before migrating PostgreSQL 16 port 5433. Use concurrent creation in an Alembic autocommit block; verify the exact definition and both `indisvalid` and `indisready`. Do not silently stamp a pre-existing or invalid index. Downgrade concurrently drops only the new index. HypoPG is diagnostic, not a migration dependency.
+- **Storage and safety:** production has an independently created `ix_soldier_weapon_stats_weapon_kills` index on `(weapon_id, kills DESC, soldier_id)` (~12 GiB). It is not created by the historical Alembic chain and is deliberately retained in 0030. The catalog query now checks existence per distinct cross-catalog weapon ID rather than scanning all matching positive rows. Verify production catalog/website/Discord and usage before a separate retirement migration; the new index cannot provide ordered kills Top 10 scans. 
+- **Ranking rollout:** keep publishers and retention paused until a bounded weapon canary succeeds, its blocks decode correctly, and the superseded generation is deleted. Resume gradually; monitor live/unpointed generations, failures, physical compact/TOAST/WAL growth and autovacuum. The covering index is a query-performance improvement, not the retention fix.
+
 # Alembic 0029 vehicle ranking covering index (deployed 2026-12-15 UTC on RNT-02 PostgreSQL 16 port 5433)
 
 Migration `0029_vehicle_rank_cover_idx` follows `0028_runtime_budget_range`. It adds the non-unique B-tree index `public.ix_soldier_vehicle_stats_rank_cover` to `public.soldier_vehicle_stats`, with key columns `(vehicle_id, soldier_id)` and included columns `(kills, time_in_seconds, source_fetched_at)`. The original primary key `(soldier_id, vehicle_id)` is unchanged. No tables, row shapes, domains, privileges, or runtime-budget values change.
@@ -147,6 +156,7 @@ For live validation, PostgreSQL introspection (`information_schema`, `pg_catalog
 | `0027_soldier_ban_status` | `0026_general_rank_snapshots` | Independent BA and BF4DB ban status |
 | `0028_runtime_budget_range` | `0027_soldier_ban_status` | Remove hardcoded upper runtime-budget bound |
 | `0029_vehicle_rank_cover_idx` | `0028_runtime_budget_range` | Concurrent covering raw vehicle ranking index |
+| `0030_weapon_rank_cover_idx` | `0029_vehicle_rank_cover_idx` | Concurrent covering raw weapon ranking index |
 
 ### Important migration consequence: Gun Master
 
@@ -278,6 +288,8 @@ Columns: `weapon_id` PK, unique `weapon_guid`, `name`, `slug`, `category`, `firs
 ### `soldier_weapon_stats`
 
 Composite PK: (`soldier_id`, `weapon_id`).
+
+At revision 0030: additional covering B-tree index `ix_soldier_weapon_stats_rank_cover` on (`weapon_id`, `soldier_id`) INCLUDE (`kills`, `time_equipped_seconds`, `shots_fired`, `shots_hit`, `source_fetched_at`). Production also retains the independently installed `ix_soldier_weapon_stats_weapon_kills` on (`weapon_id`, `kills` DESC, `soldier_id`); do not infer that this operational index exists on fresh installations.
 
 Columns: `soldier_id`, `weapon_id`, `kills`, `headshots`, `shots_fired`, `shots_hit`, `time_equipped_seconds`, `source_fetched_at`, `updated_at`.
 
