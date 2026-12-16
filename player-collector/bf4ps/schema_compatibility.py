@@ -1,9 +1,10 @@
 """Explicitly reviewed schema compatibility; unknown revisions fail closed."""
 RUNTIME_BUDGET_REVISION = "0028_runtime_budget_range"
 VEHICLE_RANK_COVER_REVISION = "0029_vehicle_rank_cover_idx"
+WEAPON_RANK_COVER_REVISION = "0030_weapon_rank_cover_idx"
 GENERAL_RANK_REVISIONS = frozenset({
     "0026_general_rank_snapshots", "0027_soldier_ban_status",
-    RUNTIME_BUDGET_REVISION, VEHICLE_RANK_COVER_REVISION,
+    RUNTIME_BUDGET_REVISION, VEHICLE_RANK_COVER_REVISION, WEAPON_RANK_COVER_REVISION,
 })
 COMPACT_V2_REVISIONS = GENERAL_RANK_REVISIONS | {
     "0023_compact_exclusion_guard", "0024_profile_lookup_idx",
