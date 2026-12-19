@@ -424,21 +424,8 @@ class Handler(BaseHTTPRequestHandler):
                             WHERE c.oid='public.equipment_rank_compact_blocks'::regclass
                               AND c.reltoastrelid<>0
                         """)).mappings().first()
-                        vacuums = conn.execute(text("""
-                            SELECT p.phase,p.heap_blks_scanned,p.heap_blks_total,
-                                   p.heap_blks_vacuumed,p.index_vacuum_count,
-                                   p.relid::regclass::text AS relation_name,
-                                   extract(epoch FROM clock_timestamp()-a.query_start)::bigint AS elapsed_seconds,
-                                   p.relid=c.reltoastrelid AS is_toast
-                            FROM pg_stat_progress_vacuum p
-                            JOIN pg_class c ON c.oid='public.equipment_rank_compact_blocks'::regclass
-                            LEFT JOIN pg_stat_activity a ON a.pid=p.pid
-                            WHERE p.relid IN (c.oid,c.reltoastrelid)
-                        """)).mappings().all()
                         ranking_storage = dict(table)
                         ranking_storage['last_autovacuum'] = str(table['last_autovacuum']) if table['last_autovacuum'] else None
-                        ranking_storage['vacuum'] = next((dict(v) for v in vacuums if not v['is_toast']), None)
-                        ranking_storage['toast_vacuum'] = next((dict(v) for v in vacuums if v['is_toast']), None)
                         ranking_storage['toast'] = dict(toast) if toast else None
                         if toast:
                             ranking_storage['toast']['last_autovacuum'] = str(toast['last_autovacuum']) if toast['last_autovacuum'] else None
@@ -448,6 +435,22 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     import logging
                     logging.exception('Optional compact ranking storage metrics unavailable')
+                # The unprivileged role cannot identify other sessions' vacuum relations.
+                # A missing/revoked monitor is UNKNOWN, never evidence that vacuum is idle.
+                ranking_storage['vacuum_monitor_available'] = False
+                try:
+                    with engine.connect() as conn:
+                        conn.execute(text('SET TRANSACTION READ ONLY'))
+                        conn.execute(text("SET LOCAL statement_timeout='2500ms'"))
+                        monitor = conn.execute(text(
+                            'SELECT public.bf4ps_admin_compact_vacuum()')).scalar_one()
+                    if isinstance(monitor, dict) and monitor.get('available') is True:
+                        ranking_storage['vacuum_monitor_available'] = True
+                        ranking_storage['vacuum'] = monitor.get('vacuum')
+                        ranking_storage['toast_vacuum'] = monitor.get('toast_vacuum')
+                except Exception:
+                    import logging
+                    logging.exception('Compact vacuum progress unavailable')
                 return self.reply(200, {**dict(data), 'storage':storage, 'ranking_storage':ranking_storage,
                     'sampled_at': float(data['sampled_at']), 'stats_reset': str(data['stats_reset']) if data['stats_reset'] else None})
             except Exception as exc:

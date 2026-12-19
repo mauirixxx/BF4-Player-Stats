@@ -165,15 +165,27 @@ async function loadDatabase(){
   $('dbRankShare').textContent=rank.blocks_bytes!=null&&d.size_bytes?((Number(rank.blocks_bytes)/Number(d.size_bytes))*100).toFixed(1)+'% of database':'';
   $('dbRankRows').textContent=rank.estimated_live_rows==null?'Unavailable':Number(rank.estimated_live_rows).toLocaleString()+' live / '+Number(rank.estimated_dead_rows).toLocaleString()+' dead';
   $('dbRankScopes').textContent=rank.published_scopes==null?'Unavailable':Number(rank.published_scopes).toLocaleString();
-  const v=rank.vacuum;
-  $('dbRankVacuum').textContent=v?(v.phase||'Running'):'No compact-block vacuum active';
-  $('dbRankVacuumDetail').textContent=v?(v.relation_name||'')+' · '+(Number(v.heap_blks_total)>0?(100*Number(v.heap_blks_scanned)/Number(v.heap_blks_total)).toFixed(1)+'% heap scanned':'progress unavailable'):(rank.last_autovacuum?'Last table autovacuum: '+new Date(rank.last_autovacuum).toLocaleString():'No recent table autovacuum recorded');
-  const toast=rank.toast||{}, tv=rank.toast_vacuum;
+  const toast=rank.toast||{};
+  const vacuumKnown=rank.vacuum_monitor_available===true;
+  function renderVacuum(value,detail,v,last,label,available){
+    $(value).textContent=!vacuumKnown||!available?'Vacuum status unavailable':v?(v.phase||'Running'):'No '+label+' vacuum active';
+    const parts=[];
+    if(vacuumKnown&&available&&v){
+      if(v.relation_name)parts.push(v.relation_name);
+      if(v.elapsed_seconds!=null)parts.push((Number(v.elapsed_seconds)/3600).toFixed(2)+' hours elapsed');
+      if(Number(v.heap_blks_total)>0&&v.heap_blks_scanned!=null)parts.push((100*Number(v.heap_blks_scanned)/Number(v.heap_blks_total)).toFixed(1)+'% of initial heap scanned ('+size(Number(v.heap_blks_total)*Number(v.block_size))+')');
+      if(v.heap_blks_vacuumed!=null)parts.push(fmt(v.heap_blks_vacuumed)+' heap blocks vacuumed');
+      if(v.index_vacuum_count!=null)parts.push(fmt(v.index_vacuum_count)+' index vacuum passes');
+      if(v.num_dead_tuples!=null)parts.push(fmt(v.num_dead_tuples)+' dead tuples in current vacuum batch');
+    }else if(!vacuumKnown||!available){parts.push('Live vacuum progress could not be verified');}
+    parts.push(last?'Last completed autovacuum: '+new Date(last).toLocaleString():'No completed autovacuum recorded');
+    $(detail).textContent=parts.join(' · ');
+  }
+  renderVacuum('dbRankVacuum','dbRankVacuumDetail',rank.vacuum,rank.last_autovacuum,'compact-block',rank.blocks_bytes!=null);
   $('dbToastSize').textContent=toast.total_bytes==null?'Unavailable':size(toast.total_bytes);
   $('dbToastHeap').textContent=toast.heap_bytes==null?'':'Heap: '+size(toast.heap_bytes);
   $('dbToastRows').textContent=toast.estimated_live_rows==null?'Unavailable':Number(toast.estimated_live_rows).toLocaleString()+' live / '+Number(toast.estimated_dead_rows).toLocaleString()+' dead';
-  $('dbToastVacuum').textContent=tv?(tv.phase||'Running'):(rank.toast?'No TOAST vacuum active':'Unavailable');
-  $('dbToastDetail').textContent=(tv?(tv.relation_name||'')+' · '+(Number(tv.heap_blks_total)>0?(100*Number(tv.heap_blks_scanned)/Number(tv.heap_blks_total)).toFixed(1)+'% heap scanned':'progress unavailable')+(tv.elapsed_seconds==null?'':' · '+(Number(tv.elapsed_seconds)/3600).toFixed(2)+' hours elapsed')+' · ':'')+(toast.last_autovacuum?'Last TOAST autovacuum: '+new Date(toast.last_autovacuum).toLocaleString():'No recent TOAST autovacuum recorded');
+  renderVacuum('dbToastVacuum','dbToastDetail',rank.toast_vacuum,toast.last_autovacuum,'TOAST',rank.toast!=null);
 
   const previous=lastDatabaseSample;
   const dt=previous?Number(d.sampled_at)-Number(previous.sampled_at):0;
@@ -186,7 +198,7 @@ async function loadDatabase(){
    ?((Number(d.transactions)-Number(prior.transactions))/elapsed).toFixed(1)+' TPS':'Sampling…';
   lastDatabaseSample=d;
   $('dbSampleTime').textContent='Measured '+new Date(Number(d.sampled_at)*1000).toLocaleString()+' · PostgreSQL transactions, not individual SQL statements';
- }catch(e){$('dbSampleTime').textContent='Database metrics unavailable: '+e.message}
+ }catch(e){$('dbSampleTime').textContent='Database metrics unavailable: '+e.message;$('dbRankVacuum').textContent=$('dbToastVacuum').textContent='Vacuum status unavailable';$('dbRankVacuumDetail').textContent=$('dbToastDetail').textContent='Refresh failed; previous metrics may be stale'}
  finally{button.disabled=false}
 }
 $('refreshDatabase').addEventListener('click',loadDatabase);
