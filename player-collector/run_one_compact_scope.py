@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from bf4ps.distributed_rank_queue import register, renew, finish
 from bf4ps.scoped_rank_claim import claim_scope
+from bf4ps.compact_pressure import MIN_REFRESH_SECONDS
 
 
 def main():
@@ -40,7 +41,7 @@ def main():
     worker = register(engine, socket.gethostname(), os.getenv('BF4PS_SITE'))
     job = claim_scope(engine,worker,a.kind,a.item,a.platform,a.metric)
     if job is None:
-        raise RuntimeError('scope unavailable, at capacity, or replication gate closed')
+        raise RuntimeError('scope unavailable, refresh interval, capacity, pressure or replication gate closed')
     cmd = [sys.executable,str(Path(__file__).with_name('build_compact_rank.py')),
            '--kind',a.kind,'--item',str(a.item),'--platform',a.platform,
            '--metric',a.metric,'--snapshot-format','2','--publish',
@@ -66,7 +67,7 @@ def main():
                     break
         if lost:
             raise RuntimeError('claim lost; publication must be rejected')
-        if not finish(engine,job,rc == 0,None if rc == 0 else f'exit {rc}',refresh_seconds=15):
+        if not finish(engine,job,rc == 0,None if rc == 0 else f'exit {rc}',refresh_seconds=MIN_REFRESH_SECONDS if db == 'bf4_playerstats' else 15):
             raise RuntimeError('claim expired before finish')
         if rc != 0:
             raise RuntimeError(f'compact builder exited {rc}')

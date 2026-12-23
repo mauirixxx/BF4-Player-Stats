@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from bf4ps.schema_compatibility import COMPACT_V2_REVISIONS
+from bf4ps.compact_pressure import check_pressure, MIN_REFRESH_SECONDS
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -21,6 +22,7 @@ LEFT JOIN equipment_rank_compact_published p
  ON p.kind=j.kind AND p.item_id=j.item_id AND p.platform=j.platform AND p.metric=j.metric
 LEFT JOIN equipment_rank_generations g ON g.generation_id=p.generation_id
 WHERE j.next_due_at<=clock_timestamp()
+ AND (j.last_success_at IS NULL OR j.last_success_at<=clock_timestamp()-make_interval(secs=>:min_refresh))
  AND (j.lease_expires_at IS NULL OR j.lease_expires_at<=clock_timestamp())
  AND ((:shard_count > 0 AND mod(j.item_id, :shard_count) = :shard_index)
       OR (:shard_count = 0 AND (:parity = 'all' OR mod(j.item_id, 2) = CASE WHEN :parity = 'odd' THEN 1 ELSE 0 END)))
@@ -88,19 +90,32 @@ def main():
         with engine.connect() as c:
             revision=c.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
             capacity=c.execute(text('SELECT max_active_builds FROM equipment_rank_capacity WHERE id=1')).scalar_one()
-        if revision not in COMPACT_V2_REVISIONS or not 1 <= capacity <= 16:
+        if revision not in COMPACT_V2_REVISIONS or not 0 <= capacity <= 16:
             raise RuntimeError('production revision/capacity mismatch')
         sweep_number=1
         cohort,completed,sweep_start=start_sweep(engine,args,sweep_number)
         last_rearm_check = 0.0
         while count<args.max_publications:
+            try:
+                with engine.connect() as c:
+                    c.execute(text('SET TRANSACTION READ ONLY'))
+                    c.execute(text("SET LOCAL statement_timeout='5s'"))
+                    pressure = check_pressure(c)
+                if not pressure.allow:
+                    print(f'PRESSURE state={pressure.state} reason={pressure.reason}',flush=True)
+                    time.sleep(args.poll_seconds)
+                    continue
+            except Exception as exc:
+                print(f'PRESSURE state=paused reason=telemetry_error type={type(exc).__name__}',flush=True)
+                time.sleep(args.poll_seconds)
+                continue
             with engine.connect() as c:
                 ready=c.execute(text('SELECT public.bf4ps_rank_gate_ready()')).scalar_one()
                 priority_file=Path('/rank/priority-scope.txt')
                 priority=priority_file.read_text().strip().split(':') if priority_file.exists() else []
                 if len(priority)!=4 or priority[0] not in ('weapon','vehicle') or not priority[1].isdecimal() or priority[2] not in ('pc','ps4','xboxone','all') or priority[3] not in ('kills','kpm','accuracy'):
                     priority=['', '0', '', '']
-                pick_params={'parity':args.parity,'shard_count':args.shard_count,'shard_index':args.shard_index,'priority_kind':priority[0],
+                pick_params={'min_refresh':MIN_REFRESH_SECONDS,'parity':args.parity,'shard_count':args.shard_count,'shard_index':args.shard_index,'priority_kind':priority[0],
                              'priority_item':int(priority[1]),'priority_platform':priority[2],
                              'priority_metric':priority[3]}
                 scope=c.execute(PICK,pick_params).mappings().first() if ready else None

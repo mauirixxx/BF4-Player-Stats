@@ -1,6 +1,7 @@
 """Exact-scope, capacity-fenced claim for a one-shot compact publication."""
 import uuid
 from sqlalchemy import text
+from bf4ps.compact_pressure import check_pressure, MIN_REFRESH_SECONDS
 
 
 def claim_scope(engine, worker, kind, item_id, platform, metric):
@@ -8,8 +9,13 @@ def claim_scope(engine, worker, kind, item_id, platform, metric):
     with engine.begin() as c:
         capacity = c.execute(text('''SELECT max_active_builds,lease_seconds
             FROM equipment_rank_capacity WHERE id=1 FOR UPDATE''')).one()
-        if c.execute(text('SELECT current_database()')).scalar_one() == 'bf4_playerstats':
+        production = c.execute(text('SELECT current_database()')).scalar_one() == 'bf4_playerstats'
+        if production:
             if c.execute(text('SELECT public.bf4ps_rank_gate_ready()')).scalar_one() is not True:
+                return None
+            pressure = check_pressure(c)
+            if not pressure.allow:
+                print(f'PRESSURE claim denied state={pressure.state} reason={pressure.reason}', flush=True)
                 return None
         active = c.execute(text('''SELECT count(*) FROM equipment_rank_jobs
             WHERE lease_expires_at>clock_timestamp()''')).scalar_one()
@@ -18,7 +24,9 @@ def claim_scope(engine, worker, kind, item_id, platform, metric):
         job = c.execute(text('''SELECT 1 FROM equipment_rank_jobs
             WHERE kind=:kind AND item_id=:item_id AND platform=:platform AND metric=:metric
               AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
-            FOR UPDATE SKIP LOCKED'''), key).first()
+              AND (NOT :production OR (next_due_at<=clock_timestamp()
+                 AND (last_success_at IS NULL OR last_success_at<=clock_timestamp()-make_interval(secs=>:min_refresh))))
+            FOR UPDATE SKIP LOCKED'''), dict(key, production=production, min_refresh=MIN_REFRESH_SECONDS)).first()
         if job is None:
             return None
         token = uuid.uuid4()
