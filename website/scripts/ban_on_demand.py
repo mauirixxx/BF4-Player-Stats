@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from sqlalchemy import create_engine,text
 from refresh_ban_status import fetch,save,api_blocked
 
-DB='postgresql+psycopg://bf4ps_ban_sync@/bf4_playerstats'
+DB=os.environ.get('BF4PS_BAN_DATABASE_URL','postgresql+psycopg://bf4ps_ban_sync@/bf4_playerstats')
 ENGINE=create_engine(DB,pool_size=2,max_overflow=0)
 WORK=queue.Queue(maxsize=64)
 PENDING=set()
@@ -91,4 +91,4 @@ if __name__=='__main__':
         raise SystemExit('BF4PS_BA_API_KEY is not configured')
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     threading.Thread(target=worker,daemon=True).start()
-    ThreadingHTTPServer(('192.168.10.66',8770),Handler).serve_forever()
+    ThreadingHTTPServer((os.environ.get('BF4PS_BAN_BIND_HOST','192.168.10.66'),8770),Handler).serve_forever()
