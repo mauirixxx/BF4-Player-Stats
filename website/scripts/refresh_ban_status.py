@@ -1,28 +1,129 @@
 #!/usr/bin/env python3
 """Explicit, rate-limited single-persona BA and BF4DB verification.
 
-Requires BF4PS_DATABASE_URL. Never turns an API failure into a clean result.
+Requires BF4PS_BA_API_KEY and (for writes) BF4PS_DATABASE_URL. Never turns an API failure into a clean result.
 Does not run on page views; use a controlled scheduled queue for backfills.
 """
 import argparse
 import logging
 import os
+import time
+import threading
 import uuid
-from datetime import datetime, timezone
-from urllib.parse import quote, urlencode
+from datetime import datetime, timezone, timedelta
+from urllib.parse import quote
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import json
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-BASE = 'https://api.battlefield.agency'
+BASE = 'https://api.battlefield.agency/api/v1'
+MIN_INTERVAL = 1.1  # At most 55 starts per rolling minute in this process.
+_REQUEST_LOCK = threading.Lock()
+_NEXT_REQUEST = 0.0
+_BLOCKED_UNTIL = 0.0
 
-def get(path, params=None):
-    url = BASE + path + ('?' + urlencode(params) if params else '')
-    with urlopen(Request(url, headers={'User-Agent':'BF4PlayerStats/1.0','Accept':'application/json'}), timeout=12) as r:
-        if r.status != 200:
-            raise ValueError('Unexpected API status')
-        return json.load(r)
+
+class AgencyCooldown(OSError):
+    """The API is temporarily unavailable; never convert this to clean."""
+
+
+def api_blocked():
+    return time.monotonic() < _BLOCKED_UNTIL
+
+
+def _remaining(headers, name):
+    try:
+        return int(headers.get(name, ''))
+    except (TypeError, ValueError):
+        return None
+
+
+def _update_limits(headers, status=200):
+    global _BLOCKED_UNTIL
+    minute = _remaining(headers, 'X-RateLimit-Remaining-Minute')
+    day = _remaining(headers, 'X-RateLimit-Remaining-Day')
+    delay = 0
+    if minute is not None and minute <= 0:
+        delay = 60
+    if day is not None and day <= 0:
+        now = datetime.now(timezone.utc)
+        midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        delay = max(delay, (midnight - now).total_seconds() + 1)
+    if status == 429:
+        retry = _remaining(headers, 'Retry-After')
+        delay = max(delay, 60 if retry is None else max(1, retry))
+    if status in (401, 403):
+        delay = max(delay, 1800)
+    if delay:
+        _BLOCKED_UNTIL = max(_BLOCKED_UNTIL, time.monotonic() + delay)
+        logging.warning('Agency request pause HTTP=%s minute_remaining=%s day_remaining=%s seconds=%s',
+                        status, minute, day, round(delay))
+
+
+def get(path, data=None):
+    """Authenticated v1 request; all outbound requests share one local gate."""
+    global _NEXT_REQUEST
+    key = os.environ.get('BF4PS_BA_API_KEY')
+    if not key:
+        raise RuntimeError('BF4PS_BA_API_KEY is not configured')
+    with _REQUEST_LOCK:
+        if api_blocked():
+            raise AgencyCooldown('Agency temporarily paused')
+        time.sleep(max(0, _NEXT_REQUEST - time.monotonic()))
+        req = Request(BASE + path, data=None if data is None else json.dumps(data).encode(),
+                      headers={'User-Agent': 'BF4PlayerStats/1.0', 'Accept': 'application/json'})
+        # Do not forward credentials if the server redirects to another URL.
+        req.add_unredirected_header('Authorization', 'Bearer ' + key)
+        if data is not None:
+            req.add_header('Content-Type', 'application/json')
+        _NEXT_REQUEST = time.monotonic() + MIN_INTERVAL
+        try:
+            with urlopen(req, timeout=12) as response:
+                _update_limits(response.headers, response.status)
+                if response.status != 200:
+                    raise ValueError('Unexpected API status')
+                return json.load(response)
+        except HTTPError as exc:
+            _update_limits(exc.headers or {}, exc.code)
+            logging.warning('Agency HTTP error status=%s', exc.code)
+            exc.close()
+            raise
+
+
+def _matching_bf4_identity(identities, persona):
+    return isinstance(identities, list) and any(
+        isinstance(item, dict) and item.get('game') == 'bf4'
+        and type(item.get('persona_id')) is int and item['persona_id'] == persona
+        for item in identities)
+
+
+def _reason(item):
+    value = item.get('reason')
+    return value if isinstance(value, str) else None
+
+
+def _check_ambiguous_ban(persona, player_uuid):
+    """The profile's legacy NULL ban state is ambiguous in v1.
+    Ask the explicit check endpoint only when the profile cannot resolve it.
+    """
+    response = get('/players/check', {'persona_ids': [persona]})
+    results = response.get('results') if isinstance(response, dict) else None
+    if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+        raise ValueError('Invalid Agency check result')
+    item = results[0]
+    player = item.get('player')
+    if (type(item.get('persona_id')) is not int or item['persona_id'] != persona
+            or type(item.get('banned')) is not bool or not isinstance(player, dict)
+            or not isinstance(player.get('id'), str)
+            or uuid.UUID(player['id']) != player_uuid
+            or not _matching_bf4_identity(player.get('personas'), persona)):
+        raise ValueError('Agency check identity mismatch')
+    bans = item.get('bans')
+    active = [b for b in bans if isinstance(b, dict) and b.get('state') == 'Active'] if isinstance(bans, list) else []
+    return item['banned'], _reason(active[0]) if item['banned'] and active else None
+
 
 def aliases_from_player(player, persona):
     """Only attribute player-level names to an unambiguous BF4 identity."""
@@ -71,34 +172,32 @@ WHERE soldier_names.first_seen_at > EXCLUDED.first_seen_at
 
 
 def fetch(persona):
-    player = get('/api/player/by-persona_id/bf4/' + quote(str(persona), safe=''))
-    if not isinstance(player,dict) or not player.get('id'):
-        raise ValueError('Agency player identity unavailable')
+    player = get('/players/by-persona-id/bf4/' + quote(str(persona), safe=''))
+    if (not isinstance(player, dict) or not isinstance(player.get('id'), str)
+            or not _matching_bf4_identity(player.get('personae'), persona)):
+        raise ValueError('Agency player identity unavailable or mismatched')
     player_uuid = uuid.UUID(player['id'])
     bans = player.get('bans')
-    ba = None
-    reason = None
-    if isinstance(bans,list):
-        # Legacy null state is present on known historical bans. Never treat
-        # unknown explicit state strings as an authoritative clean response.
-        active = [b for b in bans if isinstance(b,dict) and b.get('state') in (None,'Active')]
-        states = [b.get('state') for b in bans if isinstance(b,dict)]
+    ba = reason = None
+    if isinstance(bans, list):
+        active = [b for b in bans if isinstance(b, dict) and b.get('state') == 'Active']
         if active:
-            ba = True
-            reason = active[0].get('reason')
-        elif not bans or all(state in ('Lifted','Lifted temporarily','Lifted due to policy') for state in states):
+            ba, reason = True, _reason(active[0])
+        elif all(isinstance(b, dict) and b.get('state') in
+                 ('Lifted', 'Lifted temporarily', 'Lifted due to policy') for b in bans):
             ba = False
-    bf4db = None
-    bf4db_reason = None
-    try:
-        response = get('/api/bf4db/', {'player_ids':str(player_uuid)})
-        item = response.get(str(player_uuid)) if isinstance(response,dict) else None
-        if isinstance(item,dict) and type(item.get('banned')) is bool:
-            bf4db = item['banned']
-            bf4db_reason = item.get('reason')
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return player_uuid,ba,reason,bf4db,bf4db_reason,aliases_from_player(player, persona)
+        elif any(isinstance(b, dict) and 'state' in b and b['state'] is None for b in bans):
+            try:
+                ba, reason = _check_ambiguous_ban(persona, player_uuid)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                logging.warning('Agency ambiguous ban check failed persona=%s type=%s',
+                                persona, type(exc).__name__)
+    # The v1 profile contains only BA's recently cached BF4DB answer.
+    # NULL/malformed BF4DB data is unknown, not a clean result.
+    item = player.get('bf4db')
+    bf4db = item['banned'] if isinstance(item, dict) and type(item.get('banned')) is bool else None
+    bf4db_reason = _reason(item) if bf4db is not None else None
+    return player_uuid, ba, reason, bf4db, bf4db_reason, aliases_from_player(player, persona)
 
 def save(engine,persona,result):
     player_uuid,ba,reason,bf4db,bf4db_reason,aliases=result

@@ -1,5 +1,16 @@
 # Battlefield Agency / BF4DB integration (Alembic 0027)
 
+## Authenticated v1 on-demand integration (current)
+
+- Only the central on-demand verifier on RNT-02 uses BA. Do not restart the old bulk or BF4DB sweep timers; the historical scripts below are now retired and fail closed.
+- All outbound calls use `https://api.battlefield.agency/api/v1`, `Authorization: Bearer` from `BF4PS_BA_API_KEY` and `User-Agent: BF4PlayerStats/1.0`. Keep the key solely in the root-owned `/etc/bf4ps/battlefield-agency.env` (mode 0600; directory 0700), loaded by systemd via `EnvironmentFile`. Never log the key or commit it.
+- One `GET /players/by-persona-id/bf4/{persona_id}` supplies the matched profile, alias history, BA bans and BA's cached BF4DB status. The profile uses `personae`; the explicit check uses `personas`. Preserve the existing unambiguous alias-identity requirement and timestamps. If the profile has a legacy NULL ban state, `POST /players/check` verifies the explicit boolean against the same BF4 persona and Agency UUID; an unresolved/failed check is unknown. No missing player, malformed state, failed request or NULL BF4DB cache may overwrite an authoritative result with clean.
+- BA's 24-hour successful-check TTL now governs the shared profile lookup even if BF4DB is unknown. A 404 is unknown with a 24-hour in-memory per-persona cooldown; other failed checks use the existing 30-minute cooldown. The next successful BA profile refresh may also refresh the independent BF4DB timestamp, but only if an explicit boolean is present. No database schema or privilege changes.
+- API quota: 60 requests/minute and 5,000 per UTC day across keys. The single service serializes starts at least 1.1 seconds apart, pauses on the reported remaining-minute/day limits, honors `Retry-After` on 429, and pauses 30 minutes on 401/403. The gate is in-memory; the provider remains the authoritative cross-process/key limit, including after restarts. Do not run concurrent standalone/manual verifiers against the production key.
+- Deploy `website/scripts/refresh_ban_status.py`, `website/scripts/ban_on_demand.py`, and the environment-file service configuration; preserve current production DB port and private bind/allowlist settings. Verify via the internal refresh endpoint and journal, not by exposing the listener or key. Existing units for historical bulk tasks must remain disabled.
+
+The sections below are historical context; the current v1 on-demand contract above supersedes their API URLs and scheduling instructions.
+
 - `soldier_ban_status` is an optional per-soldier cache. NULL or absent row means unknown. BA and BF4DB are independent.
 - `website/api/ban_status.py` is read-only and the dossier requests `/bf4ps-api/ban-status?soldier_id=<id>`; the endpoint checks the exclusion filter and returns unknown for non-PC.
 - `website/scripts/refresh_ban_status.py --persona-id <id>` is an explicit one-persona verifier. Use `--dry-run` before enabling writes. It requires `BF4PS_DATABASE_URL`, writes only matching PC soldiers, and retains previously verified provider status when that provider fails.

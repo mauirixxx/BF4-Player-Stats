@@ -9,8 +9,9 @@ import time
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
+from urllib.error import HTTPError
 from sqlalchemy import create_engine,text
-from refresh_ban_status import fetch,save
+from refresh_ban_status import fetch,save,api_blocked
 
 DB='postgresql+psycopg://bf4ps_ban_sync@/bf4_playerstats'
 ENGINE=create_engine(DB,pool_size=2,max_overflow=0)
@@ -30,11 +31,14 @@ def enqueue(soldier_id):
     with ENGINE.connect() as conn:
         row=conn.execute(SQL,{'id':soldier_id}).mappings().first()
     if row is None:return 'not_found'
-    if all(row[k] is not None and row[k]>=now-TTL for k in ('ba_checked_at','bf4db_checked_at')):
+    # Both providers now share one profile response. Do not repeatedly
+    # spend quota on a fresh BA result just because BF4DB is unknown.
+    if row['ba_checked_at'] is not None and row['ba_checked_at'] >= now-TTL:
         return 'fresh'
     with LOCK:
         if soldier_id in PENDING:return 'pending'
         if RETRY_AFTER.get(soldier_id,0)>time.monotonic():return 'cooldown'
+        if api_blocked():return 'cooldown'
         if WORK.full():return 'busy'
         PENDING.add(soldier_id)
         WORK.put_nowait((soldier_id,int(row['persona_id'])))
@@ -47,7 +51,10 @@ def worker():
             result=fetch(persona)
             save(ENGINE,persona,result)
             logging.info('verified soldier=%s BA=%s BF4DB=%s',soldier_id,result[1],result[3])
-            cooldown=300
+            cooldown=300 if result[1] is not None else 1800
+        except HTTPError as exc:
+            logging.warning('verification failed soldier=%s HTTP=%s',soldier_id,exc.code)
+            cooldown=86400 if exc.code==404 else 1800
         except Exception as exc:
             logging.warning('verification failed soldier=%s type=%s',soldier_id,type(exc).__name__)
             cooldown=1800
@@ -80,6 +87,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
 
 if __name__=='__main__':
+    if not os.environ.get('BF4PS_BA_API_KEY'):
+        raise SystemExit('BF4PS_BA_API_KEY is not configured')
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     threading.Thread(target=worker,daemon=True).start()
     ThreadingHTTPServer(('192.168.10.66',8770),Handler).serve_forever()

@@ -6,6 +6,7 @@ Wants=network-online.target
 Type=simple
 User=www-data
 Group=www-data
+EnvironmentFile=/etc/bf4ps/battlefield-agency.env
 WorkingDirectory=/opt/bf4ps-general-rank-0026/website/scripts
 ExecStart=/opt/bf4ps-general-rank-0026/.venv/bin/python -u ban_on_demand.py
 Restart=on-failure

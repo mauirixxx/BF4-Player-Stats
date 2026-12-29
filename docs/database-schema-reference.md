@@ -228,8 +228,10 @@ Only set FALSE after an explicit authoritative non-ban response, or after
 verifying a complete, consistent authoritative dataset with matching identities.
 A lifted Agency ban is not an active ban; its state must be interpreted before
 updating `ba_banned`. Preserve prior verified values on transient errors;
-refresh timestamps only after successful checks. The bulk BA import and BF4DB
-API refresh workers are separate follow-up implementations, not part of 0027.
+refresh timestamps only after successful checks. The authenticated BA v1
+on-demand profile provides BA status, alias enrichment and cached BF4DB status;
+NULL cached BF4DB data does not advance its check timestamp. Historical bulk
+import and BF4DB sweep workers are retired. See BAN-STATUS-INTEGRATION.md.
 
 ### `soldier_sources`
 
