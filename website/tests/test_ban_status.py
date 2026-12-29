@@ -88,6 +88,22 @@ class BanStatusTests(unittest.TestCase):
                 refresh.fetch(941293200)
 
 
+class PersistenceTests(unittest.TestCase):
+    def test_nullable_ban_status_has_explicit_postgres_types(self):
+        engine = MagicMock()
+        conn = engine.begin.return_value.__enter__.return_value
+        conn.execute.return_value.scalar_one_or_none.return_value = 123
+        for ba, bf4db in ((False, None), (None, True), (None, None)):
+            conn.execute.reset_mock()
+            self.assertTrue(refresh.save(engine, 941293200, (UUID, ba, None, bf4db, None, [])))
+            statement, params = conn.execute.call_args.args
+            # PostgreSQL cannot infer a NULL parameter's type in CASE WHEN.
+            self.assertIn('CASE WHEN CAST(:ba AS boolean) IS NULL', str(statement))
+            self.assertIn('CASE WHEN CAST(:bf4db AS boolean) IS NULL', str(statement))
+            self.assertIs(params['ba'], ba)
+            self.assertIs(params['bf4db'], bf4db)
+
+
 class AgencyClientTests(unittest.TestCase):
     def setUp(self):
         self.env = patch.dict(os.environ, {'BF4PS_BA_API_KEY': 'test-only'})

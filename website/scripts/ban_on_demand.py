@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 from urllib.error import HTTPError
 from sqlalchemy import create_engine,text
+from sqlalchemy.exc import SQLAlchemyError
 from refresh_ban_status import fetch,save,api_blocked
 
 DB=os.environ.get('BF4PS_BAN_DATABASE_URL','postgresql+psycopg://bf4ps_ban_sync@/bf4_playerstats')
@@ -55,6 +56,10 @@ def worker():
         except HTTPError as exc:
             logging.warning('verification failed soldier=%s HTTP=%s',soldier_id,exc.code)
             cooldown=86400 if exc.code==404 else 1800
+        except SQLAlchemyError as exc:
+            logging.warning('verification database failure soldier=%s type=%s sqlstate=%s',
+                            soldier_id,type(exc).__name__,getattr(getattr(exc,'orig',None),'sqlstate',None))
+            cooldown=1800
         except Exception as exc:
             logging.warning('verification failed soldier=%s type=%s',soldier_id,type(exc).__name__)
             cooldown=1800

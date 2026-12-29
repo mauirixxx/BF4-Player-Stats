@@ -208,8 +208,10 @@ def save(engine,persona,result):
         conn.execute(text('''
             INSERT INTO public.soldier_ban_status
             (soldier_id,agency_player_uuid,ba_banned,ba_reason,ba_checked_at,bf4db_banned,bf4db_reason,bf4db_checked_at)
-            VALUES (:id,:uuid,:ba,:reason,CASE WHEN :ba IS NULL THEN NULL ELSE now() END,
-                    :bf4db,:bf4db_reason,CASE WHEN :bf4db IS NULL THEN NULL ELSE now() END)
+            VALUES (:id,:uuid,CAST(:ba AS boolean),:reason,
+                    CASE WHEN CAST(:ba AS boolean) IS NULL THEN NULL ELSE now() END,
+                    CAST(:bf4db AS boolean),:bf4db_reason,
+                    CASE WHEN CAST(:bf4db AS boolean) IS NULL THEN NULL ELSE now() END)
             ON CONFLICT (soldier_id) DO UPDATE SET
                 agency_player_uuid=EXCLUDED.agency_player_uuid,
                 ba_banned=COALESCE(EXCLUDED.ba_banned,public.soldier_ban_status.ba_banned),
